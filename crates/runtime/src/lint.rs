@@ -3313,6 +3313,7 @@ mod tests {
             "$: s('bd').mqtt()._mqtt()",
             "$: accX.range(200, 2000)",
             "$: getPerformanceTimeSeconds()",
+            "$: s('bd')\neach(x => x.fast(2))",
         ] {
             let findings = lint(score, false, None);
             assert!(
