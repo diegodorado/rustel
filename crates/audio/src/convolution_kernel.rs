@@ -7,6 +7,8 @@ use std::sync::OnceLock;
 
 use rustfft::num_complex::Complex;
 
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+mod wasm;
 #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
 mod x86;
 
@@ -20,6 +22,8 @@ pub enum ConvolutionKernelKind {
     Portable,
     /// Four-bin complex multiply-accumulate using x86 AVX2 instructions.
     Avx2,
+    /// Two-bin complex multiply-accumulate using WebAssembly SIMD128 instructions.
+    WasmSimd128,
 }
 
 impl ConvolutionKernelKind {
@@ -28,6 +32,7 @@ impl ConvolutionKernelKind {
         match self {
             Self::Portable => true,
             Self::Avx2 => cfg!(any(target_arch = "x86", target_arch = "x86_64")),
+            Self::WasmSimd128 => cfg!(all(target_arch = "wasm32", target_feature = "simd128")),
         }
     }
 }
@@ -60,6 +65,12 @@ impl ConvolutionKernel {
             ConvolutionKernelKind::Avx2 => x86::AVX2,
             #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
             ConvolutionKernelKind::Avx2 => unreachable!("AVX2 is not selectable on this target"),
+            #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+            ConvolutionKernelKind::WasmSimd128 => wasm::WASM_SIMD128,
+            #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+            ConvolutionKernelKind::WasmSimd128 => {
+                unreachable!("WASM SIMD128 is not selectable on this target")
+            }
         }
     }
 
@@ -95,6 +106,12 @@ fn detect_best_kernel() -> ConvolutionKernelKind {
         return ConvolutionKernelKind::Avx2;
     }
 
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    {
+        return ConvolutionKernelKind::WasmSimd128;
+    }
+
+    #[allow(unreachable_code)]
     ConvolutionKernelKind::Portable
 }
 

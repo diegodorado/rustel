@@ -45,16 +45,59 @@ const _: () = assert!(BLOCK.is_power_of_two() && BLOCK.is_multiple_of(HOP));
 /// emits it once the window's last frame is in, `BLOCK - 1` frames after.
 pub const QUANTUM_LAG_FRAMES: u32 = HOP as u32 - 1;
 
+/// Shared temporary analysis buffers for [`Stretch`].
+///
+/// One vocoder per channel holds its own 2048-sample input and output rings,
+/// while the FFT work buffers are only live during a single `analyse` hop on
+/// the audio thread. Sharing one scratch across the backend avoids keeping 128
+/// idle copies of those 56 KiB buffers in the stretch pool.
+#[derive(Default)]
+pub struct StretchScratch {
+    spectrum: Vec<Complex32>,
+    shifted: Vec<Complex32>,
+    /// Working space rustfft needs for an in-place transform.
+    ///
+    /// Without it, `Fft::process` allocates this buffer on every call: once
+    /// per hop, per voice, inside the audio callback.
+    fft_scratch: Vec<Complex32>,
+    magnitudes: Vec<f32>,
+    peaks: Vec<usize>,
+}
+
+impl StretchScratch {
+    /// Preallocate all analysis buffers sized for `stretch`'s FFT plans.
+    pub fn for_stretch(stretch: &Stretch) -> Self {
+        let scratch_len = stretch.scratch_len();
+        Self {
+            spectrum: vec![Complex32::default(); BLOCK],
+            shifted: vec![Complex32::default(); BLOCK],
+            fft_scratch: vec![Complex32::default(); scratch_len],
+            magnitudes: vec![0.0; BLOCK / 2 + 1],
+            peaks: Vec::with_capacity(BLOCK / 2 + 1),
+        }
+    }
+
+    /// Heap capacity owned by this scratch.
+    pub fn heap_bytes(&self) -> usize {
+        use std::mem::size_of;
+        self.magnitudes.capacity() * size_of::<f32>()
+            + (self.spectrum.capacity() + self.shifted.capacity() + self.fft_scratch.capacity())
+                * size_of::<Complex32>()
+            + self.peaks.capacity() * size_of::<usize>()
+    }
+}
+
 /// One channel of phase-vocoded audio.
 ///
 /// Clone gives a FRESH vocoder rather than a copy of one mid-flight: the FFT
-/// plans are shared, and the buffers start empty. A voice is cloned before it
-/// sounds, so there is no state worth carrying, and copying a half-filled
-/// analysis window into a second voice would leak one into the other.
+/// plans and Hann window are shared, and the ring buffers start empty. A voice
+/// is cloned before it sounds, so there is no state worth carrying, and
+/// copying a half-filled analysis window into a second voice would leak one
+/// into the other.
 pub struct Stretch {
     forward: Arc<dyn Fft<f32>>,
     inverse: Arc<dyn Fft<f32>>,
-    window: Vec<f32>,
+    window: Arc<[f32]>,
     /// The last BLOCK input samples as a ring. `in_write` names the oldest
     /// sample, the one the next call overwrites.
     input: Vec<f32>,
@@ -66,15 +109,6 @@ pub struct Stretch {
     out_read: usize,
     /// Samples taken in since the last analysis.
     filled: usize,
-    spectrum: Vec<Complex32>,
-    shifted: Vec<Complex32>,
-    /// Working space rustfft needs for an in-place transform.
-    ///
-    /// Without it, `Fft::process` allocates this buffer on every call: once
-    /// per hop, per voice, inside the audio callback.
-    fft_scratch: Vec<Complex32>,
-    magnitudes: Vec<f32>,
-    peaks: Vec<usize>,
     /// Advances one hop per analysis; the phase correction is relative to it,
     /// so a shifted partial stays coherent across windows.
     time_cursor: f32,
@@ -93,17 +127,12 @@ impl Clone for Stretch {
         Self {
             forward: Arc::clone(&self.forward),
             inverse: Arc::clone(&self.inverse),
-            fft_scratch: vec![Complex32::default(); self.fft_scratch.len()],
-            window: self.window.clone(),
+            window: Arc::clone(&self.window),
             input: vec![0.0; BLOCK],
             in_write: 0,
             output: vec![0.0; BLOCK],
             out_read: initial_out_read(),
             filled: 0,
-            spectrum: vec![Complex32::default(); BLOCK],
-            shifted: vec![Complex32::default(); BLOCK],
-            magnitudes: vec![0.0; BLOCK / 2 + 1],
-            peaks: Vec::with_capacity(BLOCK / 2 + 1),
             time_cursor: 0.0,
         }
     }
@@ -113,7 +142,6 @@ impl std::fmt::Debug for Stretch {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Stretch")
             .field("time_cursor", &self.time_cursor)
-            .field("peaks", &self.peaks.len())
             .finish_non_exhaustive()
     }
 }
@@ -122,47 +150,42 @@ impl Stretch {
     pub fn new(planner: &mut FftPlanner<f32>) -> Self {
         let forward = planner.plan_fft_forward(BLOCK);
         let inverse = planner.plan_fft_inverse(BLOCK);
-        // Ask the plans how much working space they need rather than guessing
-        // BLOCK: a radix that needs more would allocate the difference on
-        // every transform, which is the fault this buffer exists to remove.
-        let scratch_len = forward
-            .get_inplace_scratch_len()
-            .max(inverse.get_inplace_scratch_len());
+        let window: Arc<[f32]> = (0..BLOCK)
+            .map(|i| {
+                let phase = std::f32::consts::TAU * i as f32 / BLOCK as f32;
+                0.5 * (1.0 - phase.cos())
+            })
+            .collect();
         Self {
-            fft_scratch: vec![Complex32::default(); scratch_len],
             forward,
             inverse,
-            window: (0..BLOCK)
-                .map(|i| {
-                    let phase = std::f32::consts::TAU * i as f32 / BLOCK as f32;
-                    0.5 * (1.0 - phase.cos())
-                })
-                .collect(),
+            window,
             input: vec![0.0; BLOCK],
             in_write: 0,
             output: vec![0.0; BLOCK],
             out_read: initial_out_read(),
             filled: 0,
-            spectrum: vec![Complex32::default(); BLOCK],
-            shifted: vec![Complex32::default(); BLOCK],
-            magnitudes: vec![0.0; BLOCK / 2 + 1],
-            peaks: Vec::with_capacity(BLOCK / 2 + 1),
             time_cursor: 0.0,
         }
     }
 
-    /// The buffers this vocoder owns, by capacity. The FFT plans are shared
-    /// by the whole pool and not counted here.
+    /// Working elements required by the forward and inverse FFT plans.
+    pub fn scratch_len(&self) -> usize {
+        self.forward
+            .get_inplace_scratch_len()
+            .max(self.inverse.get_inplace_scratch_len())
+    }
+
+    /// Shared Hann window bytes, counted once for the whole pool.
+    pub fn shared_window_bytes(&self) -> usize {
+        std::mem::size_of_val(&*self.window)
+    }
+
+    /// The buffers this vocoder owns, by capacity. The FFT plans and Hann
+    /// window are shared by the whole pool and not counted here.
     pub fn heap_bytes(&self) -> usize {
         use std::mem::size_of;
-        (self.window.capacity()
-            + self.input.capacity()
-            + self.output.capacity()
-            + self.magnitudes.capacity())
-            * size_of::<f32>()
-            + (self.spectrum.capacity() + self.shifted.capacity() + self.fft_scratch.capacity())
-                * size_of::<Complex32>()
-            + self.peaks.capacity() * size_of::<usize>()
+        (self.input.capacity() + self.output.capacity()) * size_of::<f32>()
     }
 
     /// Clear analysis history so a pooled vocoder can be leased to another
@@ -175,12 +198,16 @@ impl Stretch {
         self.out_read = initial_out_read();
         self.filled = 0;
         self.time_cursor = 0.0;
-        self.peaks.clear();
     }
 
-    /// Take one sample and return one. The transform runs once per hop, so
-    /// most calls only move a sample through the rings.
-    pub fn process(&mut self, sample: f32, pitch_factor: f32) -> f32 {
+    /// Take one sample and return one using preallocated shared scratch.
+    /// Zero allocations on the audio callback path.
+    pub fn process_with_scratch(
+        &mut self,
+        sample: f32,
+        pitch_factor: f32,
+        scratch: &mut StretchScratch,
+    ) -> f32 {
         self.input[self.in_write] = sample;
         self.in_write = (self.in_write + 1) & MASK;
 
@@ -190,7 +217,7 @@ impl Stretch {
         self.filled += 1;
         if self.filled >= HOP {
             self.filled = 0;
-            self.analyse(pitch_factor);
+            self.analyse(pitch_factor, scratch);
         }
 
         let slot = self.out_read;
@@ -198,7 +225,26 @@ impl Stretch {
         std::mem::replace(&mut self.output[slot], 0.0)
     }
 
-    fn analyse(&mut self, pitch_factor: f32) {
+    /// Take one sample and return one. Standalone callers that do not hold a
+    /// [`StretchScratch`] allocate a scratch on hop boundaries; realtime paths
+    /// should call [`Self::process_with_scratch`].
+    pub fn process(&mut self, sample: f32, pitch_factor: f32) -> f32 {
+        self.input[self.in_write] = sample;
+        self.in_write = (self.in_write + 1) & MASK;
+
+        self.filled += 1;
+        if self.filled >= HOP {
+            self.filled = 0;
+            let mut scratch = StretchScratch::for_stretch(self);
+            self.analyse(pitch_factor, &mut scratch);
+        }
+
+        let slot = self.out_read;
+        self.out_read = (self.out_read + 1) & MASK;
+        std::mem::replace(&mut self.output[slot], 0.0)
+    }
+
+    fn analyse(&mut self, pitch_factor: f32, scratch: &mut StretchScratch) {
         // Negative factors are quartered before the +1, so `stretch(-1)` is a
         // slow downward shift rather than an inversion.
         let factor = if pitch_factor < 0.0 {
@@ -214,27 +260,27 @@ impl Stretch {
         // vectorize the windowing.
         let start = self.in_write;
         let oldest_first = self.input[start..].iter().chain(self.input[..start].iter());
-        for (bin, (sample, window)) in oldest_first.zip(&self.window).enumerate() {
-            self.spectrum[bin] = Complex32::new(sample * window * 1.62, 0.0);
+        for (bin, (sample, window)) in oldest_first.zip(self.window.iter()).enumerate() {
+            scratch.spectrum[bin] = Complex32::new(sample * window * 1.62, 0.0);
         }
         self.forward
-            .process_with_scratch(&mut self.spectrum, &mut self.fft_scratch);
+            .process_with_scratch(&mut scratch.spectrum, &mut scratch.fft_scratch);
 
-        for (magnitude, bin) in self.magnitudes.iter_mut().zip(&self.spectrum) {
+        for (magnitude, bin) in scratch.magnitudes.iter_mut().zip(&scratch.spectrum) {
             // Peak finding only compares magnitudes, so the square root is
             // wasted work.
             *magnitude = bin.re * bin.re + bin.im * bin.im;
         }
-        self.find_peaks();
-        self.shift_peaks(factor);
+        Self::find_peaks(scratch);
+        self.shift_peaks(factor, scratch);
 
         // A real signal's spectrum is conjugate-symmetric; the shifted half
         // has to be mirrored before the inverse transform.
         for bin in 1..BLOCK / 2 {
-            self.shifted[BLOCK - bin] = self.shifted[bin].conj();
+            scratch.shifted[BLOCK - bin] = scratch.shifted[bin].conj();
         }
         self.inverse
-            .process_with_scratch(&mut self.shifted, &mut self.fft_scratch);
+            .process_with_scratch(&mut scratch.shifted, &mut scratch.fft_scratch);
 
         // An analysis window spans the whole output ring, so its first
         // sample lands on the slot about to be read and its last on the slot
@@ -244,7 +290,7 @@ impl Stretch {
         let base = self.out_read;
         let (wrapped, from_base) = self.output.split_at_mut(base);
         let slots = from_base.iter_mut().chain(wrapped.iter_mut());
-        for ((out, bin), window) in slots.zip(&self.shifted).zip(&self.window) {
+        for ((out, bin), window) in slots.zip(&scratch.shifted).zip(self.window.iter()) {
             *out += bin.re * scale * window * 1.62 / OVERLAPS as f32;
         }
         self.time_cursor += HOP as f32;
@@ -252,21 +298,21 @@ impl Stretch {
 
     /// A bin is a peak when it stands above its two neighbours on each side.
     /// Stepping two past a hit keeps the pair around a peak from both counting.
-    fn find_peaks(&mut self) {
-        self.peaks.clear();
+    fn find_peaks(scratch: &mut StretchScratch) {
+        scratch.peaks.clear();
         let mut i = 2;
-        let end = self.magnitudes.len() - 2;
+        let end = scratch.magnitudes.len() - 2;
         while i < end {
-            let magnitude = self.magnitudes[i];
-            if self.magnitudes[i - 1] >= magnitude || self.magnitudes[i - 2] >= magnitude {
+            let magnitude = scratch.magnitudes[i];
+            if scratch.magnitudes[i - 1] >= magnitude || scratch.magnitudes[i - 2] >= magnitude {
                 i += 1;
                 continue;
             }
-            if self.magnitudes[i + 1] >= magnitude || self.magnitudes[i + 2] >= magnitude {
+            if scratch.magnitudes[i + 1] >= magnitude || scratch.magnitudes[i + 2] >= magnitude {
                 i += 1;
                 continue;
             }
-            self.peaks.push(i);
+            scratch.peaks.push(i);
             i += 2;
         }
     }
@@ -274,25 +320,25 @@ impl Stretch {
     /// Move each peak to `peak * factor`, carrying the bins around it - its
     /// region of influence, bounded halfway to each neighbouring peak - and
     /// rotating them by the phase the move implies at the current time.
-    fn shift_peaks(&mut self, factor: f32) {
-        self.shifted.fill(Complex32::default());
-        let half = self.magnitudes.len();
-        for index in 0..self.peaks.len() {
-            let peak = self.peaks[index];
+    fn shift_peaks(&self, factor: f32, scratch: &mut StretchScratch) {
+        scratch.shifted.fill(Complex32::default());
+        let half = scratch.magnitudes.len();
+        for index in 0..scratch.peaks.len() {
+            let peak = scratch.peaks[index];
             let shifted_peak = (peak as f32 * factor + 0.5).floor() as usize;
             if shifted_peak > half {
                 break;
             }
             let start = if index > 0 {
-                let previous = self.peaks[index - 1];
+                let previous = scratch.peaks[index - 1];
                 peak - (((peak - previous) as f32 / 2.0) + 0.5).floor() as usize
             } else {
                 0
             };
             // `floor(x + 1)`, not `ceil(x)`: at an even gap the bin halfway
             // rides with both neighbouring peaks.
-            let end = if index + 1 < self.peaks.len() {
-                let next = self.peaks[index + 1];
+            let end = if index + 1 < scratch.peaks.len() {
+                let next = scratch.peaks[index + 1];
                 peak + (((next - peak) as f32 / 2.0) + 1.0).floor() as usize
             } else {
                 BLOCK
@@ -312,10 +358,10 @@ impl Stretch {
                     continue;
                 }
                 let (bin, bin_shifted) = (bin as usize, bin_shifted as usize);
-                if bin_shifted >= half || bin >= self.spectrum.len() {
+                if bin_shifted >= half || bin >= scratch.spectrum.len() {
                     break;
                 }
-                self.shifted[bin_shifted] += self.spectrum[bin] * rotation;
+                scratch.shifted[bin_shifted] += scratch.spectrum[bin] * rotation;
             }
         }
     }

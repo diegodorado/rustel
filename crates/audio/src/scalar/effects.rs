@@ -315,6 +315,7 @@ pub(super) fn apply_fx_stage(
     lfo_live: bool,
     // What modulators naming this stage's `fxi` contributed this sample.
     adds: &FxStageAdds,
+    stretch_scratch: &mut crate::stretch::StretchScratch,
 ) -> (f32, f32) {
     let stage = &state.controls;
     let stereo = state.filters_right.is_some();
@@ -331,9 +332,9 @@ pub(super) fn apply_fx_stage(
 
     // Stretch and the transient shaper precede the gain stage
     if let (Some(vocoder), Some(factor)) = (state.stretch.as_mut(), stage.stretch) {
-        left = vocoder[0].process(left, factor);
+        left = vocoder[0].process_with_scratch(left, factor, stretch_scratch);
         if stereo {
-            right = vocoder[1].process(right, factor);
+            right = vocoder[1].process_with_scratch(right, factor, stretch_scratch);
         }
     }
     if let Some(transient) = state.transient.as_mut() {
@@ -724,6 +725,8 @@ impl CompressorState {
             db_yknee_threshold: 0.0,
             slope: 1.0,
             linear_post_gain: 1.0,
+            cached_sr: 0.0,
+            sat_release_rate_floor: 0.0,
         }
     }
 
@@ -947,15 +950,24 @@ impl CompressorState {
         } else {
             shaped_input / compressor_input
         };
-        let db_attenuation = (-compressor_lin_to_db(attenuation)).max(2.0);
-        let sat_release_frames = COMPRESSOR_SAT_RELEASE_SECS * sample_rate;
-        let sat_release_rate = compressor_db_to_lin(db_attenuation / sat_release_frames) - 1.0;
-        let rate = if attenuation > self.detector_average {
-            sat_release_rate
+        if attenuation > self.detector_average {
+            let sat_release_rate = if attenuation >= 0.794_328_3 {
+                if self.cached_sr != sample_rate {
+                    self.cached_sr = sample_rate;
+                    let sat_release_frames = COMPRESSOR_SAT_RELEASE_SECS * sample_rate;
+                    self.sat_release_rate_floor =
+                        compressor_db_to_lin(2.0 / sat_release_frames) - 1.0;
+                }
+                self.sat_release_rate_floor
+            } else {
+                let db_attenuation = (-compressor_lin_to_db(attenuation)).max(2.0);
+                let sat_release_frames = COMPRESSOR_SAT_RELEASE_SECS * sample_rate;
+                compressor_db_to_lin(db_attenuation / sat_release_frames) - 1.0
+            };
+            self.detector_average += (attenuation - self.detector_average) * sat_release_rate;
         } else {
-            1.0
-        };
-        self.detector_average += (attenuation - self.detector_average) * rate;
+            self.detector_average = attenuation;
+        }
         self.detector_average = finite_or(self.detector_average.min(1.0), 1.0);
 
         if self.envelope_rate < 1.0 {
@@ -969,8 +981,12 @@ impl CompressorState {
 
         // Warp the gain to smooth the exponential transition points. In f64
         // on purpose: the reference computes exactly this one in double.
-        let post_warp =
-            (std::f64::consts::FRAC_PI_2 * f64::from(self.compressor_gain)).sin() as f32;
+        let gain_f64 = f64::from(self.compressor_gain);
+        let post_warp = if (0.0..=2.0).contains(&gain_f64) {
+            crate::biquad::sin_cos_pi(0.5 * gain_f64).0 as f32
+        } else {
+            (std::f64::consts::FRAC_PI_2 * gain_f64).sin() as f32
+        };
         let total_gain = self.linear_post_gain * post_warp;
 
         let delayed = self.ring[self.read];
@@ -1005,16 +1021,18 @@ pub(super) fn notch_coefs(frequency_hz: f32, q: f32, sample_rate: f32) -> NotchC
             a2: 0.0,
         };
     }
-    let w0 = std::f32::consts::PI * f;
-    let alpha = w0.sin() / (2.0 * q);
-    let cos_w0 = w0.cos();
-    let a0 = 1.0 + alpha;
+    let (sin_w0, cos_w0) = crate::biquad::sin_cos_pi(f64::from(f));
+    let sin_w0 = sin_w0 as f32;
+    let cos_w0 = cos_w0 as f32;
+    let alpha = sin_w0 / (2.0 * q);
+    let inv_a0 = (1.0 + alpha).recip();
+    let b1 = -2.0 * cos_w0 * inv_a0;
     NotchCoefs {
-        b0: 1.0 / a0,
-        b1: -2.0 * cos_w0 / a0,
-        b2: 1.0 / a0,
-        a1: -2.0 * cos_w0 / a0,
-        a2: (1.0 - alpha) / a0,
+        b0: inv_a0,
+        b1,
+        b2: inv_a0,
+        a1: b1,
+        a2: (1.0 - alpha) * inv_a0,
     }
 }
 

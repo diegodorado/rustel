@@ -10,18 +10,28 @@ use super::*;
 /// case for a voice with no pan control - costs two multiplies instead of a
 /// library call. Every other `x` keeps the library call.
 pub(super) fn stereo_pan(l: f32, r: f32, x: f32) -> (f32, f32) {
+    let (cos, sin) = stereo_pan_gains(x);
+    if x <= 0.0 {
+        (l + r * cos, r * sin)
+    } else {
+        (l * cos, r + l * sin)
+    }
+}
+
+/// Precomputed `(cos, sin)` pan coefficients for [`stereo_pan`], hoistable
+/// across a block when `x` is static.
+#[inline]
+pub(super) fn stereo_pan_gains(x: f32) -> (f32, f32) {
     use std::f32::consts::FRAC_PI_2;
     if x == 0.0 {
-        let (cos, sin) = *CENTRED_PAN.get_or_init(centred_pan);
-        return (l + r * cos, r * sin);
+        return *CENTRED_PAN.get_or_init(centred_pan);
     }
-    if x <= 0.0 {
-        let a = (x + 1.0) * FRAC_PI_2;
-        (l + r * a.cos(), r * a.sin())
+    let a = if x <= 0.0 {
+        (x + 1.0) * FRAC_PI_2
     } else {
-        let a = x * FRAC_PI_2;
-        (l * a.cos(), r + l * a.sin())
-    }
+        x * FRAC_PI_2
+    };
+    (a.cos(), a.sin())
 }
 
 /// `cos` and `sin` of the exact angle a centred panner computes: `1.0 *
@@ -68,6 +78,65 @@ impl OrbitDuck {
             return self.previous.value_at(frame);
         }
         self.current.value_at(frame)
+    }
+
+    /// Fill `out` with per-frame duck gains starting at `start_frame`.
+    ///
+    /// Returns `true` when every frame in the block is unity (`1.0`), allowing
+    /// the orbit mix loop to skip duck scaling altogether.
+    #[inline]
+    pub(super) fn fill_gains(&self, start_frame: u64, out: &mut [f32]) -> bool {
+        let len = out.len();
+        if len == 0 {
+            return true;
+        }
+        if !self.current.active {
+            return true;
+        }
+        let last_frame = start_frame + (len - 1) as u64;
+        if start_frame >= self.current.end_frame {
+            return true;
+        }
+        // Single-segment exponential ramp fast path: 1 `powf` per block instead
+        // of 128 per-frame `powf` calls.
+        if start_frame > self.current.capture_frame {
+            let seg = if last_frame <= self.current.mid_frame {
+                Some((
+                    self.current.capture_frame,
+                    self.current.from,
+                    self.current.mid_frame,
+                    self.current.ducked,
+                ))
+            } else if start_frame > self.current.mid_frame && last_frame < self.current.end_frame {
+                Some((
+                    self.current.mid_frame,
+                    self.current.ducked,
+                    self.current.end_frame,
+                    1.0,
+                ))
+            } else {
+                None
+            };
+            if let Some((t0, v0, t1, v1)) = seg {
+                if t1 <= t0 {
+                    out.fill(v1);
+                } else {
+                    let span = (t1 - t0) as f64;
+                    let ratio = f64::from(v1) / f64::from(v0);
+                    let mut val = f64::from(v0) * ratio.powf((start_frame - t0) as f64 / span);
+                    let mult = ratio.powf(1.0 / span);
+                    for slot in out.iter_mut() {
+                        *slot = val as f32;
+                        val *= mult;
+                    }
+                }
+                return false;
+            }
+        }
+        for (i, slot) in out.iter_mut().enumerate() {
+            *slot = self.value_at(start_frame + i as u64);
+        }
+        false
     }
 
     /// `duck(t, onset, attack, depth)` - schedule a dip at `t` (frames).

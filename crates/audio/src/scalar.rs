@@ -59,7 +59,7 @@ use modulation::lfo_waveshape_f64;
 use modulation::nan_param_default;
 use modulation::postgain_moves;
 use modulation::wrap_phase;
-use orbit::stereo_pan;
+use orbit::{stereo_pan, stereo_pan_gains};
 pub(crate) use render::enable_denormal_flush;
 use std::sync::Arc;
 use voice::VoiceEnd;
@@ -819,6 +819,8 @@ struct CompressorState {
     db_yknee_threshold: f32,
     slope: f32,
     linear_post_gain: f32,
+    cached_sr: f32,
+    sat_release_rate_floor: f32,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -2017,6 +2019,8 @@ pub struct ScalarBackend {
     /// per activation on the audio thread, which this pool exists to avoid.
     #[allow(clippy::vec_box)]
     stretch_pool: Vec<Box<[crate::stretch::Stretch; 2]>>,
+    /// Shared analysis scratch for all pooled [`Stretch`] vocoders.
+    stretch_scratch: crate::stretch::StretchScratch,
     /// Empty containers for the rare per-voice `.FX()` state. Keeping the
     /// 6.7 KiB array inline made every ordinary voice carry and stride over
     /// it. Containers are allocated on the producer side and leased here.
@@ -2213,7 +2217,12 @@ impl ScalarBackend {
                         .map(crate::stretch::Stretch::heap_bytes)
                         .sum::<usize>()
             })
-            .sum();
+            .sum::<usize>()
+            + self
+                .stretch_pool
+                .first()
+                .map_or(0, |pair| pair[0].shared_window_bytes())
+            + self.stretch_scratch.heap_bytes();
         let tables = self
             .tables
             .as_ref()

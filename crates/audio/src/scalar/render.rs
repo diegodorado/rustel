@@ -34,35 +34,61 @@ pub(crate) fn enable_denormal_flush() {
     }
 }
 
-/// True when the voice runs no optional ladder at all: a stereo sample or
-/// oscillator with no modulators, no FM route, no live sliders, no fades,
-/// no filters, no FX of any kind, no insert routing and no visual capture.
-/// Sends it may carry: the tight path accumulates them.
+/// True when the voice carries a simple 1-operator, 1-direct-route unenveloped
+/// sine FM pair (`fm(index).fmh(ratio)`) whose sub-quantum skip has already
+/// caught up.
+#[inline]
+fn simple_sine_fm(v: &Voice) -> Option<(f32, f32)> {
+    let fm = v.controls.fm.as_ref()?;
+    let state = v.fm_state.as_deref()?;
+    if state.quantum_skip != 0 {
+        return None;
+    }
+    let op = fm.operators[0]?;
+    let route = fm.routes[0]?;
+    if op.env.is_some()
+        || op.waveform != crate::backend::FmWave::Sine
+        || route.source != 1
+        || route.target != 0
+        || !fm.operators[1..].iter().all(Option::is_none)
+        || !fm.routes[1..].iter().all(Option::is_none)
+    {
+        return None;
+    }
+    Some((op.harmonicity, route.amount))
+}
+
+/// True when the voice runs no optional ladder beyond an optional unmodulated
+/// filter chain (and optional simple 1-operator sine FM on an oscillator): a
+/// mono or stereo sample, oscillator, or supersaw with no modulators, no live
+/// sliders, no fades, no non-filter FX, no insert routing, no chain room sends,
+/// no output lead, and no visual capture.
+/// Orbit delay and reverb sends it may carry: the tight path accumulates them.
 ///
-/// Every frame of such a voice is the source, the envelope, three gains,
-/// the panner, its sends and the mix - which is exactly what
-/// [`render_plain_voice`] computes, operation for operation as the
-/// general body does with every gate closed. The classification is
-/// recomputed each render because steals and polyphony fades change a
-/// voice's ladders mid-life.
+/// The classification is recomputed each render because steals and polyphony
+/// fades change a voice's ladders mid-life.
 fn plain_sample_voice(v: &Voice) -> bool {
+    let fm_ok = (v.fm_state.is_none() && v.controls.fm.is_none())
+        || (matches!(v.source, VoiceSource::Oscillator { .. })
+            && v.controls.partials.is_none()
+            && simple_sine_fm(v).is_some());
     matches!(
         v.source,
         VoiceSource::Sample { .. } | VoiceSource::Oscillator { .. } | VoiceSource::Supersaw { .. }
-    ) && v.controls.noise == 0.0
-        && v.filters_right.is_some()
-        && !v.has_filters
+    ) && fm_ok
+        && v.controls.noise == 0.0
         && !v.has_pre_distort_fx
         && !v.has_param_modulators
+        && v.lead == 0
         && v.pitch_quantum_skip == 0
-        && v.fm_state.is_none()
-        && v.controls.fm.is_none()
         && v.live_fm_index.binding == 0
         && v.live_cutoff.binding == 0
         && v.live_resonance.binding == 0
         && v.live_gain.binding == 0
         && !v.end.has_fade()
         && !v.route.is_through()
+        && v.route.room_delay_bus().is_none()
+        && v.route.room_reverb_bus().is_none()
         && v.controls.vibrato.is_none()
         && v.controls.pitch_env.is_none()
         && v.controls.tremolo.is_none()
@@ -153,10 +179,11 @@ fn render_plain_voice(
     t: f32,
     blocks: &mut [[[f32; crate::reverb::REVERB_BLOCK]; 2]],
     sends: &mut [[[f32; crate::reverb::REVERB_BLOCK]; 2]],
-    orbit_inputs: &mut [[f32; 2]],
+    orbit_delays: &mut [OrbitDelay],
     piano_mix: &mut [[f32; crate::reverb::REVERB_BLOCK]; 2],
 ) {
     let env = ScalarBackend::envelope(t, v.duration_secs, v.controls.envelope, v.gate_value);
+    let fm_pair = simple_sine_fm(v);
     let (wave_l, wave_r) = match &mut v.source {
         VoiceSource::Sample {
             sample,
@@ -166,14 +193,7 @@ fn render_plain_voice(
             delay_frames,
             loop_frames,
         } => {
-            // The general body reads its playback step through the
-            // per-quantum pitch hold; a plain voice holds no pitch shaper,
-            // so its step is the increment itself (multiplying by the held
-            // one is an exact identity).
             if bank.get(*sample).is_none() {
-                // The slot was emptied under the voice - an uninstall
-                // landed. The voice ends with the block, as the general
-                // body ends it.
                 v.end.mark_gone();
                 (0.0, 0.0)
             } else if *delay_frames > 0 {
@@ -217,9 +237,17 @@ fn render_plain_voice(
             phase,
             partial_limit,
         } => {
-            // No FM route and no detune: both offsets the general body
-            // passes are exact zeroes, and adding or multiplying by them
-            // is an exact identity.
+            let fm_offset = if let Some((harmonicity, amount)) = fm_pair {
+                let state = v.fm_state.as_deref_mut().expect("FM state checked");
+                let op_base = v.freq_hz * harmonicity;
+                let sig = tables.sample_sine(state.phases[0]);
+                let p = &mut state.phases[0];
+                *p += f64::from(op_base) / sr;
+                *p -= p.floor();
+                sig * amount * op_base
+            } else {
+                0.0
+            };
             let wave = oscillator_sample(
                 tables,
                 &v.controls,
@@ -227,15 +255,12 @@ fn render_plain_voice(
                 phase,
                 partial_limit,
                 v.freq_hz,
-                0.0,
+                fm_offset,
                 1.0,
                 sr,
             );
             (wave, wave)
         }
-        // The supersaw's begin gate: no output and no phase advance until
-        // the gate opens, exactly as the general body guards it, on the
-        // musical quantum in file time.
         VoiceSource::Supersaw { .. }
             if !lfo_quantum_open(
                 ((abs & !127) as i64)
@@ -250,9 +275,6 @@ fn render_plain_voice(
         VoiceSource::Supersaw { plan, phases } => {
             let (gain_l, gain_r) = plan.pan_gains(0.0);
             let freq = (v.freq_hz + 0.0) * 1.0;
-            // A plain voice carries no spread modulator, so the spread is
-            // static and the fast kernel takes it when this machine has
-            // one.
             if let Some(kernel) = supersaw_kernel
                 && kernel.supports(plan.count)
             {
@@ -283,32 +305,509 @@ fn render_plain_voice(
         _ => return,
     };
     let scale = v.amplitude_scale * env;
-    let (left, right) = (wave_l * scale, wave_r * scale);
-    let (left, right) = stereo_pan(left, right, v.pan_x);
     let post_gain = v.controls.postgain;
-    let (left, right) = (left * post_gain, right * post_gain);
-    // The sends tap the voiced signal after the chain's gain, exactly
-    // where the general body taps them; the modulation adds are the zero
-    // pair's, an exact identity on a wet value above zero.
     let delay_wet = (v.delay_wet + 0.0).max(0.0);
-    if delay_wet > 0.0 && v.delay_wet > 0.0 {
-        orbit_inputs[v.orbit][0] += left * delay_wet;
-        orbit_inputs[v.orbit][1] += right * delay_wet;
-    }
     let reverb_wet = (v.reverb_wet + 0.0).max(0.0);
-    if reverb_wet > 0.0 && v.reverb_wet > 0.0 {
-        sends[v.orbit][0][i] += left * reverb_wet;
-        sends[v.orbit][1][i] += right * reverb_wet;
-    }
     let dry = v.dry_gain + 0.0;
-    let (left, right) = (left * dry, right * dry);
     let mix = if v.piano {
         piano_mix
     } else {
         &mut blocks[v.orbit]
     };
-    mix[0][i] += left;
-    mix[1][i] += right;
+    if let Some(filters_right) = &mut v.filters_right {
+        let (mut left, mut right) = (wave_l * scale, wave_r * scale);
+        if v.has_filters {
+            left = v
+                .filters
+                .process_modulated(left, t, v.hap_duration_secs, [0.0; 3], [0.0; 3]);
+            right =
+                filters_right.process_modulated(right, t, v.hap_duration_secs, [0.0; 3], [0.0; 3]);
+        }
+        let (left, right) = stereo_pan(left, right, v.pan_x);
+        let (left, right) = (left * post_gain, right * post_gain);
+        if delay_wet > 0.0 && v.delay_wet > 0.0 {
+            let bus = &mut orbit_delays[v.orbit];
+            if bus.active {
+                bus.block.input[0][i] += left * delay_wet;
+                bus.block.input[1][i] += right * delay_wet;
+            }
+        }
+        if reverb_wet > 0.0 && v.reverb_wet > 0.0 {
+            sends[v.orbit][0][i] += left * reverb_wet;
+            sends[v.orbit][1][i] += right * reverb_wet;
+        }
+        mix[0][i] += left * dry;
+        mix[1][i] += right * dry;
+    } else {
+        let mut sample = wave_l * scale;
+        if v.has_filters {
+            sample =
+                v.filters
+                    .process_modulated(sample, t, v.hap_duration_secs, [0.0; 3], [0.0; 3]);
+        }
+        sample *= post_gain;
+        let (lg, rg) = (v.left_gain, v.right_gain);
+        if delay_wet > 0.0 && v.delay_wet > 0.0 {
+            let bus = &mut orbit_delays[v.orbit];
+            if bus.active {
+                bus.block.input[0][i] += sample * lg * delay_wet;
+                bus.block.input[1][i] += sample * rg * delay_wet;
+            }
+        }
+        if reverb_wet > 0.0 && v.reverb_wet > 0.0 {
+            sends[v.orbit][0][i] += sample * lg * reverb_wet;
+            sends[v.orbit][1][i] += sample * rg * reverb_wet;
+        }
+        mix[0][i] += sample * lg * dry;
+        mix[1][i] += sample * rg * dry;
+    }
+}
+
+/// Voice-outer, sample-inner fast path for a plain voice across a sub-block
+/// (`<= REVERB_BLOCK` frames).
+///
+/// Hoists active-range clamping, sample bank lookup, periodic-wave table
+/// selection, filter block loops, pan trigonometry, and send routing out of
+/// the per-sample loop while keeping floating-point summation order across
+/// voices identical to the sample-outer path.
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+fn render_plain_voice_block(
+    v: &mut Voice,
+    bank: &SampleBank,
+    tables: &PeriodicWaveTables,
+    supersaw_kernel: Option<StaticSupersawKernel>,
+    resampling: SampleResamplingMode,
+    abs_start: u64,
+    sub_len: usize,
+    preroll: u64,
+    sr: f64,
+    blocks: &mut [[[f32; crate::reverb::REVERB_BLOCK]; 2]],
+    sends: &mut [[[f32; crate::reverb::REVERB_BLOCK]; 2]],
+    orbit_delays: &mut [OrbitDelay],
+    piano_mix: &mut [[f32; crate::reverb::REVERB_BLOCK]; 2],
+) {
+    if sub_len == 0 {
+        return;
+    }
+    let first_frame = v.graph_start_frame.max(v.start_frame);
+    let abs_end = abs_start + sub_len as u64;
+    if first_frame >= abs_end {
+        return;
+    }
+    let i_start = first_frame.saturating_sub(abs_start) as usize;
+    let sr_f32 = sr as f32;
+    let stop_secs = v.end.stop_secs();
+    let onset_lead = v.onset_lead;
+    let start_frame = v.start_frame;
+
+    let t_last = ((abs_end - 1 - start_frame) as f32 + onset_lead) / sr_f32;
+    let i_end = if t_last < stop_secs {
+        sub_len
+    } else {
+        let mut end = i_start;
+        while end < sub_len {
+            let t = ((abs_start + end as u64 - start_frame) as f32 + onset_lead) / sr_f32;
+            if t >= stop_secs {
+                break;
+            }
+            end += 1;
+        }
+        end
+    };
+    let count = i_end - i_start;
+    if count == 0 {
+        return;
+    }
+
+    let frame_offset_start = abs_start + i_start as u64 - start_frame;
+    let stereo = v.filters_right.is_some();
+    let mut buf_l = [0.0f32; crate::reverb::REVERB_BLOCK];
+    let mut buf_r = [0.0f32; crate::reverb::REVERB_BLOCK];
+
+    // 1. Source generation into contiguous stack slice(s).
+    let fm_pair = simple_sine_fm(v);
+    match &mut v.source {
+        VoiceSource::Oscillator {
+            table_selection,
+            phase,
+            partial_limit,
+        } => {
+            if let Some((harmonicity, amount)) = fm_pair {
+                let state = v.fm_state.as_deref_mut().expect("FM state checked");
+                let op_base = v.freq_hz * harmonicity;
+                let op_step = f64::from(op_base) / sr;
+                let mut mod_p = state.phases[0];
+                let mut car_p = *phase;
+                let sine = tables.sine_table();
+                let mask = sine.len() - 1;
+                let size = sine.len() as f64;
+                let freq_hz = v.freq_hz;
+                if v.controls.waveform == Waveform::Sine {
+                    let mod_fast = (0.0..1.0).contains(&mod_p) && (0.0..1.0).contains(&op_step);
+                    for slot in &mut buf_l[..count] {
+                        let sig = if mod_fast {
+                            let vi = mod_p * size;
+                            let whole = vi as usize;
+                            let idx = whole & mask;
+                            let next = (idx + 1) & mask;
+                            let frac = (vi - whole as f64) as f32;
+                            mod_p += op_step;
+                            if mod_p >= 1.0 {
+                                mod_p -= 1.0;
+                            }
+                            sine[idx] + frac * (sine[next] - sine[idx])
+                        } else {
+                            let s = tables.sample_sine(mod_p);
+                            mod_p += op_step;
+                            mod_p -= mod_p.floor();
+                            s
+                        };
+                        let fm_offset = sig * amount * op_base;
+                        let car_freq = freq_hz + fm_offset;
+                        let vi = car_p * size;
+                        let whole = vi.floor();
+                        let idx = whole as i64 as usize & mask;
+                        let next = (idx + 1) & mask;
+                        let frac = (vi - whole) as f32;
+                        *slot = sine[idx] + frac * (sine[next] - sine[idx]);
+                        car_p += f64::from(car_freq) / sr;
+                        car_p -= car_p.floor();
+                    }
+                } else {
+                    for slot in &mut buf_l[..count] {
+                        let sig = tables.sample_sine(mod_p);
+                        mod_p += op_step;
+                        mod_p -= mod_p.floor();
+                        let fm_offset = sig * amount * op_base;
+                        let car_freq = freq_hz + fm_offset;
+                        *slot = tables.sample_for_frequency(v.controls.waveform, car_p, car_freq);
+                        car_p += f64::from(car_freq) / sr;
+                        car_p -= car_p.floor();
+                    }
+                }
+                state.phases[0] = mod_p;
+                *phase = car_p;
+            } else if v.controls.partials.is_none() {
+                let step = f64::from(v.freq_hz) / sr;
+                tables.render_block(
+                    v.controls.waveform,
+                    phase,
+                    step,
+                    *table_selection,
+                    &mut buf_l[..count],
+                );
+            } else {
+                for slot in &mut buf_l[..count] {
+                    *slot = oscillator_sample(
+                        tables,
+                        &v.controls,
+                        *table_selection,
+                        phase,
+                        partial_limit,
+                        v.freq_hz,
+                        0.0,
+                        1.0,
+                        sr,
+                    );
+                }
+            }
+            if stereo {
+                buf_r[..count].copy_from_slice(&buf_l[..count]);
+            }
+        }
+        VoiceSource::Sample {
+            sample,
+            position,
+            increment,
+            reversed,
+            delay_frames,
+            loop_frames,
+        } => match bank.get(*sample) {
+            None => {
+                v.end.mark_gone();
+                if !v.has_filters {
+                    return;
+                }
+            }
+            Some(decoded) => {
+                let skip = count.min(*delay_frames as usize);
+                *delay_frames -= skip as u32;
+                let degenerate_loop = loop_frames.is_some_and(|(ls, le)| {
+                    le > ls && *increment > le.min(decoded.frames() as f64) - ls
+                });
+                if !degenerate_loop && skip < count {
+                    let inc = *increment;
+                    let mut pos = *position;
+                    let is_rev = *reversed;
+                    let last_idx = (decoded.frames().max(1) - 1) as f64;
+                    let loop_bounds = loop_frames.filter(|(ls, le)| *le > *ls);
+                    for k in skip..count {
+                        let wave = if is_rev {
+                            let read = last_idx - pos;
+                            if read < 0.0 {
+                                (0.0, 0.0)
+                            } else {
+                                decoded
+                                    .stereo_at_reversed_with_mode(read, resampling)
+                                    .unwrap_or((0.0, 0.0))
+                            }
+                        } else {
+                            decoded
+                                .stereo_at_with_mode(pos, resampling)
+                                .unwrap_or((0.0, 0.0))
+                        };
+                        pos += inc;
+                        if let Some((ls, le)) = loop_bounds
+                            && pos >= le
+                        {
+                            pos -= le - ls;
+                        }
+                        buf_l[k] = wave.0;
+                        if stereo {
+                            buf_r[k] = wave.1;
+                        }
+                    }
+                    *position = pos;
+                }
+            }
+        },
+        VoiceSource::Supersaw { plan, phases } => {
+            let (gain_l, gain_r) = plan.pan_gains(0.0);
+            let freq = v.freq_hz;
+            let use_kernel = supersaw_kernel.filter(|k| k.supports(plan.count));
+            let musical_delta = v.musical.wrapping_sub(start_frame) as i64;
+            let preroll_i = preroll as i64;
+            let begin_secs = v.controls.worklet_begin_secs;
+            let first_abs = abs_start + i_start as u64;
+            let last_abs = abs_start + (i_end - 1) as u64;
+            let q0 = first_abs & !127;
+            let q1 = last_abs & !127;
+            let open0 = lfo_quantum_open(
+                (q0 as i64)
+                    .wrapping_add(musical_delta)
+                    .wrapping_sub(preroll_i),
+                sr,
+                begin_secs,
+            );
+            if q0 == q1 {
+                if open0 {
+                    if let Some(kernel) = use_kernel {
+                        // SAFETY: kernel prerequisites checked at init and
+                        // `plan.count` is within bounds.
+                        unsafe {
+                            kernel.render_block(
+                                phases,
+                                &plan.detune_ratios,
+                                plan.count,
+                                freq,
+                                sr_f32,
+                                (gain_l, gain_r),
+                                &mut buf_l[..count],
+                                &mut buf_r[..count],
+                            );
+                        }
+                    } else {
+                        crate::supersaw_kernel::render_static_supersaw_block_scalar(
+                            phases,
+                            &plan.detune_ratios,
+                            plan.count,
+                            freq,
+                            sr_f32,
+                            (gain_l, gain_r),
+                            &mut buf_l[..count],
+                            &mut buf_r[..count],
+                        );
+                    }
+                }
+            } else {
+                for k in 0..count {
+                    let abs = first_abs + k as u64;
+                    let open = lfo_quantum_open(
+                        ((abs & !127) as i64)
+                            .wrapping_add(musical_delta)
+                            .wrapping_sub(preroll_i),
+                        sr,
+                        begin_secs,
+                    );
+                    if !open {
+                        continue;
+                    }
+                    let (wl, wr) = if let Some(kernel) = use_kernel {
+                        // SAFETY: kernel prerequisites checked at init.
+                        unsafe {
+                            kernel.render(
+                                phases,
+                                &plan.detune_ratios,
+                                plan.count,
+                                freq,
+                                sr_f32,
+                                (gain_l, gain_r),
+                            )
+                        }
+                    } else {
+                        render_static_supersaw_lanes(
+                            phases,
+                            &plan.detune_ratios,
+                            plan.count,
+                            freq,
+                            sr_f32,
+                            (gain_l, gain_r),
+                        )
+                    };
+                    buf_l[k] = wl;
+                    if stereo {
+                        buf_r[k] = wr;
+                    }
+                }
+            }
+        }
+        _ => return,
+    }
+
+    // 2. Amplitude envelope + voice scale.
+    let amp = v.amplitude_scale;
+    let env_ctrl = v.controls.envelope;
+    let dur = v.duration_secs;
+    let gate_val = v.gate_value;
+    let t_first = (frame_offset_start as f32 + onset_lead) / sr_f32;
+    let t_end = ((frame_offset_start + (count - 1) as u64) as f32 + onset_lead) / sr_f32;
+    if dur >= 0.0
+        && t_first >= 0.0
+        && t_first >= env_ctrl.attack_secs + env_ctrl.decay_secs
+        && t_end < dur
+    {
+        let scale = amp * env_ctrl.sustain;
+        for slot in &mut buf_l[..count] {
+            *slot *= scale;
+        }
+        if stereo {
+            for slot in &mut buf_r[..count] {
+                *slot *= scale;
+            }
+        }
+    } else if stereo {
+        for k in 0..count {
+            let t = ((frame_offset_start + k as u64) as f32 + onset_lead) / sr_f32;
+            let scale = amp * ScalarBackend::envelope(t, dur, env_ctrl, gate_val);
+            buf_l[k] *= scale;
+            buf_r[k] *= scale;
+        }
+    } else {
+        for (k, slot) in buf_l.iter_mut().enumerate().take(count) {
+            let t = ((frame_offset_start + k as u64) as f32 + onset_lead) / sr_f32;
+            let scale = amp * ScalarBackend::envelope(t, dur, env_ctrl, gate_val);
+            *slot *= scale;
+        }
+    }
+
+    // 3. Optional unmodulated filter chain (block-rate fast path).
+    if v.has_filters {
+        v.filters.process_unmodulated_block(
+            &mut buf_l[..count],
+            frame_offset_start,
+            onset_lead,
+            v.hap_duration_secs,
+        );
+        if let Some(filters_right) = &mut v.filters_right {
+            filters_right.process_unmodulated_block(
+                &mut buf_r[..count],
+                frame_offset_start,
+                onset_lead,
+                v.hap_duration_secs,
+            );
+        }
+    }
+
+    // 4. Pan, postgain, sends, and dry mix into the target buffers.
+    let post_gain = v.controls.postgain;
+    let delay_wet = (v.delay_wet + 0.0).max(0.0);
+    let has_delay = delay_wet > 0.0 && v.delay_wet > 0.0 && orbit_delays[v.orbit].active;
+    let reverb_wet = (v.reverb_wet + 0.0).max(0.0);
+    let has_reverb = reverb_wet > 0.0 && v.reverb_wet > 0.0;
+    let dry = v.dry_gain + 0.0;
+    let mix = if v.piano {
+        piano_mix
+    } else {
+        &mut blocks[v.orbit]
+    };
+
+    if stereo {
+        let (pan_cos, pan_sin) = stereo_pan_gains(v.pan_x);
+        let pan_left_or_center = v.pan_x <= 0.0;
+        if !has_delay && !has_reverb {
+            if pan_left_or_center {
+                for k in 0..count {
+                    let idx = i_start + k;
+                    let (wl, wr) = (buf_l[k], buf_r[k]);
+                    let left = (wl + wr * pan_cos) * post_gain;
+                    let right = (wr * pan_sin) * post_gain;
+                    mix[0][idx] += left * dry;
+                    mix[1][idx] += right * dry;
+                }
+            } else {
+                for k in 0..count {
+                    let idx = i_start + k;
+                    let (wl, wr) = (buf_l[k], buf_r[k]);
+                    let left = (wl * pan_cos) * post_gain;
+                    let right = (wr + wl * pan_sin) * post_gain;
+                    mix[0][idx] += left * dry;
+                    mix[1][idx] += right * dry;
+                }
+            }
+        } else {
+            let delay_bus = &mut orbit_delays[v.orbit].block.input;
+            let rev_send = &mut sends[v.orbit];
+            for k in 0..count {
+                let idx = i_start + k;
+                let (wl, wr) = (buf_l[k], buf_r[k]);
+                let (pl, pr) = if pan_left_or_center {
+                    (wl + wr * pan_cos, wr * pan_sin)
+                } else {
+                    (wl * pan_cos, wr + wl * pan_sin)
+                };
+                let left = pl * post_gain;
+                let right = pr * post_gain;
+                if has_delay {
+                    delay_bus[0][idx] += left * delay_wet;
+                    delay_bus[1][idx] += right * delay_wet;
+                }
+                if has_reverb {
+                    rev_send[0][idx] += left * reverb_wet;
+                    rev_send[1][idx] += right * reverb_wet;
+                }
+                mix[0][idx] += left * dry;
+                mix[1][idx] += right * dry;
+            }
+        }
+    } else {
+        let (lg, rg) = (v.left_gain, v.right_gain);
+        if !has_delay && !has_reverb {
+            for (k, &raw) in buf_l.iter().enumerate().take(count) {
+                let idx = i_start + k;
+                let sample = raw * post_gain;
+                mix[0][idx] += sample * lg * dry;
+                mix[1][idx] += sample * rg * dry;
+            }
+        } else {
+            let delay_bus = &mut orbit_delays[v.orbit].block.input;
+            let rev_send = &mut sends[v.orbit];
+            for (k, &raw) in buf_l.iter().enumerate().take(count) {
+                let idx = i_start + k;
+                let sample = raw * post_gain;
+                if has_delay {
+                    delay_bus[0][idx] += sample * lg * delay_wet;
+                    delay_bus[1][idx] += sample * rg * delay_wet;
+                }
+                if has_reverb {
+                    rev_send[0][idx] += sample * lg * reverb_wet;
+                    rev_send[1][idx] += sample * rg * reverb_wet;
+                }
+                mix[0][idx] += sample * lg * dry;
+                mix[1][idx] += sample * rg * dry;
+            }
+        }
+    }
 }
 
 impl ScalarPressureState {
@@ -463,6 +962,7 @@ impl AudioBackend for ScalarBackend {
         {
             let mut planner = rustfft::FftPlanner::new();
             let prototype = crate::stretch::Stretch::new(&mut planner);
+            self.stretch_scratch = crate::stretch::StretchScratch::for_stretch(&prototype);
             self.stretch_pool = (0..16 * (1 + crate::backend::MAX_FX_STAGES))
                 .map(|_| Box::new([prototype.clone(), prototype.clone()]))
                 .collect();
@@ -2362,19 +2862,12 @@ impl ScalarBackend {
             }
         }
 
-        let mut orbit_inputs = [[0.0f32; 2]; MAX_ORBITS];
         let zero_mod_adds = ModAdds::default();
         // `djf` belongs to the ORBIT but is modulated from a VOICE, so the
         // voices' contributions are summed here and handed to the orbit's
         // filter. DJFProcessor reads `parameters.value[0]`, so the sum is
         // latched once per 128-frame quantum.
         let mut djf_mods = [0.0f32; MAX_ORBITS];
-        // DelayNode.delayTime is a-rate rather than latched, so its sum is
-        // rebuilt every frame instead of every quantum.
-        let mut delay_time_mods = [0.0f32; MAX_ORBITS];
-        // The GainNode on the delay's feedback edge is shared in the same
-        // way, and its `gain` AudioParam is a-rate too.
-        let mut delay_feedback_mods = [0.0f32; MAX_ORBITS];
         // Tight-path classification, after every activation of this render:
         // a steal or a polyphony fade lands its ladders on a voice that
         // was plain until then, and the classification has to see them.
@@ -2387,13 +2880,20 @@ impl ScalarBackend {
         // The chains the voices go through, from the same walk. A piano voice
         // mixes apart and feeds no chain.
         let mut fed = 0u64;
+        let mut any_bus_writer = false;
+        let mut any_plain = false;
+        let mut all_plain = true;
         for voice in &mut self.voices {
             voice.plain = !plain_disabled && plain_sample_voice(voice);
+            any_plain |= voice.plain;
+            all_plain &= voice.plain;
+            if voice.controls.bus.is_some() {
+                any_bus_writer = true;
+            }
             if let Some(bus) = voice.route.through_bus().filter(|_| !voice.piano) {
                 fed |= 1u64 << bus;
             }
         }
-        let any_plain = self.voices.iter().any(|voice| voice.plain);
         // The chains with an output: the order has a stage, or a voice goes
         // through the chain, also in a silence of its note, or voices fed the
         // chain in its last `INSERT_QUIET_FRAMES` frames, or its room still
@@ -2428,6 +2928,46 @@ impl ScalarBackend {
         let djfs = &mut self.orbit_djf;
         let sends = &mut self.reverb_sends;
         let send_lines = &mut self.send_lines;
+        let orbit_delays = &mut self.orbit_delays;
+        let stretch_scratch = &mut self.stretch_scratch;
+        let effect_slots_count = crate::insert::EFFECT_CHAIN * crate::insert::MAX_INSERT_BUSES;
+        let has_inserts_or_lines = effect_buses != 0
+            || send_lines.is_some()
+            || inserts[effect_slots_count..].iter().any(Option::is_some);
+        let mut active_blocks: u16 = 0;
+        let mut active_sends: u16 = 0;
+        let mut any_piano = false;
+        if has_inserts_or_lines {
+            active_blocks = u16::MAX;
+            active_sends = u16::MAX;
+        } else {
+            for voice in &self.voices {
+                if voice.piano {
+                    any_piano = true;
+                } else {
+                    active_blocks |= 1u16 << voice.orbit;
+                }
+                if voice.reverb_wet > 0.0 || voice.has_param_modulators {
+                    active_sends |= 1u16 << voice.orbit;
+                }
+            }
+            for (orbit, bus) in orbit_delays.iter().enumerate() {
+                if bus.active {
+                    active_blocks |= 1u16 << orbit;
+                }
+            }
+            for (orbit, slot) in reverbs.iter().enumerate() {
+                if slot.is_some() {
+                    active_blocks |= 1u16 << orbit;
+                    active_sends |= 1u16 << orbit;
+                }
+            }
+            for (orbit, djf) in djfs.iter().enumerate() {
+                if djf.active {
+                    active_blocks |= 1u16 << orbit;
+                }
+            }
+        }
         let mut prepared_block = [[0.0f32; crate::reverb::REVERB_BLOCK]; 2];
         let mut sub_start = 0usize;
         while sub_start < frames {
@@ -2436,13 +2976,27 @@ impl ScalarBackend {
             // not a score orbit. Score faders, ducking, DJF and routing must
             // neither silence it nor redirect it to another output pair.
             let mut piano_mix = [[0.0f32; crate::reverb::REVERB_BLOCK]; 2];
-            for buffer in blocks.iter_mut() {
-                buffer[0][..sub_len].fill(0.0);
-                buffer[1][..sub_len].fill(0.0);
+            let mut mask = active_blocks;
+            while mask != 0 {
+                let orbit = mask.trailing_zeros() as usize;
+                mask &= mask - 1;
+                blocks[orbit][0][..sub_len].fill(0.0);
+                blocks[orbit][1][..sub_len].fill(0.0);
             }
-            for buffer in sends.iter_mut() {
-                buffer[0][..sub_len].fill(0.0);
-                buffer[1][..sub_len].fill(0.0);
+            let mut smask = active_sends;
+            while smask != 0 {
+                let orbit = smask.trailing_zeros() as usize;
+                smask &= smask - 1;
+                sends[orbit][0][..sub_len].fill(0.0);
+                sends[orbit][1][..sub_len].fill(0.0);
+            }
+            for bus in orbit_delays.iter_mut() {
+                if bus.active {
+                    bus.block.input[0][..sub_len].fill(0.0);
+                    bus.block.input[1][..sub_len].fill(0.0);
+                    bus.block.time_mod[..sub_len].fill(0.0);
+                    bus.block.feedback_mod[..sub_len].fill(0.0);
+                }
             }
             let mut buses = effect_buses;
             while buses != 0 {
@@ -2576,19 +3130,98 @@ impl ScalarBackend {
             let mut insert_mods = InsertModBuffer::new();
             // The level changes this sub-block applied.
             let mut due = 0;
-            for i in 0..sub_len {
-                let abs = start + (sub_start + i) as u64;
-                orbit_inputs.fill([0.0; 2]);
-                if any_param_modulators {
-                    if abs & 127 == 0 {
-                        djf_mods = [0.0; MAX_ORBITS];
-                    }
-                    delay_time_mods.fill(0.0);
-                    delay_feedback_mods.fill(0.0);
+            let can_voice_outer = effect_buses == 0
+                && level_changes.is_empty()
+                && send_lines.is_none()
+                && !any_param_modulators
+                && !any_bus_writer;
+            let voice_count = self.voices.len();
+            if can_voice_outer && all_plain {
+                for v in &mut self.voices {
+                    render_plain_voice_block(
+                        v,
+                        bank,
+                        tables,
+                        supersaw_kernel,
+                        sample_resampling_mode,
+                        start + sub_start as u64,
+                        sub_len,
+                        preroll,
+                        sr,
+                        blocks,
+                        sends,
+                        orbit_delays,
+                        &mut piano_mix,
+                    );
                 }
-                macro_rules! voice_sample_pass {
-                    ($plain:expr) => {
-                        for v in &mut self.voices {
+                if sub_len > 0 {
+                    bus_now.fill([0.0; 2]);
+                    let first_abs = start + sub_start as u64;
+                    let last_abs = first_abs + (sub_len - 1) as u64;
+                    if (first_abs & 127) == 0 || (first_abs >> 7) != (last_abs >> 7) {
+                        for state in djfs.iter_mut() {
+                            state.modulation = 0.0;
+                        }
+                    }
+                }
+            } else {
+                // When `can_voice_outer` holds on a mixed block, walk runs in
+                // voice order so plain voices use `render_plain_voice_block`
+                // while contiguous non-plain runs share the single general
+                // body below with zero code duplication and exact voice order.
+                let mut voice_cursor = 0usize;
+                let mut ran_once = false;
+                loop {
+                    let (run_start, run_end, full_pass) = if can_voice_outer && any_plain {
+                        while voice_cursor < voice_count && self.voices[voice_cursor].plain {
+                            render_plain_voice_block(
+                                &mut self.voices[voice_cursor],
+                                bank,
+                                tables,
+                                supersaw_kernel,
+                                sample_resampling_mode,
+                                start + sub_start as u64,
+                                sub_len,
+                                preroll,
+                                sr,
+                                blocks,
+                                sends,
+                                orbit_delays,
+                                &mut piano_mix,
+                            );
+                            voice_cursor += 1;
+                        }
+                        if voice_cursor >= voice_count {
+                            if sub_len > 0 {
+                                bus_now.fill([0.0; 2]);
+                                let first_abs = start + sub_start as u64;
+                                let last_abs = first_abs + (sub_len - 1) as u64;
+                                if (first_abs & 127) == 0 || (first_abs >> 7) != (last_abs >> 7) {
+                                    for state in djfs.iter_mut() {
+                                        state.modulation = 0.0;
+                                    }
+                                }
+                            }
+                            break;
+                        }
+                        let s = voice_cursor;
+                        while voice_cursor < voice_count && !self.voices[voice_cursor].plain {
+                            voice_cursor += 1;
+                        }
+                        (s, voice_cursor, false)
+                    } else {
+                        if ran_once {
+                            break;
+                        }
+                        ran_once = true;
+                        (0, voice_count, true)
+                    };
+                    for i in 0..sub_len {
+                        let abs = start + (sub_start + i) as u64;
+                        if full_pass && any_param_modulators && abs & 127 == 0 {
+                            djf_mods = [0.0; MAX_ORBITS];
+                        }
+                        for v in &mut self.voices[run_start..run_end] {
                             if abs < v.graph_start_frame {
                                 continue;
                             }
@@ -2636,7 +3269,7 @@ impl ScalarBackend {
                             // The plain voice's whole frame, out of line: the
                             // general body below is correct for it too, at the
                             // price of its register spills.
-                            if $plain && v.plain {
+                            if full_pass && v.plain {
                                 render_plain_voice(
                                     v,
                                     bank,
@@ -2650,7 +3283,7 @@ impl ScalarBackend {
                                     t,
                                     blocks,
                                     sends,
-                                    &mut orbit_inputs,
+                                    orbit_delays,
                                     &mut piano_mix,
                                 );
                                 continue;
@@ -3165,7 +3798,8 @@ impl ScalarBackend {
                                         let ahead =
                                             f64::from(ahead_frames) * f64::from(vb.freq_hz) / sr;
                                         cents += (std::f64::consts::TAU * (v.vibrato_phase + ahead))
-                                            .sin() as f32
+                                            .sin()
+                                            as f32
                                             * vb.cents;
                                     }
                                     v.sample_pitch_hold = Some(if cents == 0.0 {
@@ -3198,7 +3832,8 @@ impl ScalarBackend {
                                             tr.shape
                                         } else {
                                             ((f32::from(tr.shape) + hold.trem_shape) as i32)
-                                                .rem_euclid(5) as u8
+                                                .rem_euclid(5)
+                                                as u8
                                         };
                                         // The seed reads the frequency param, so a
                                         // modulated rate shifts where the LFO starts.
@@ -3771,6 +4406,7 @@ impl ScalarBackend {
                                         transient_open && note_alive,
                                         lfo_live,
                                         &stage_adds,
+                                        stretch_scratch,
                                     );
                                 }
                             }
@@ -3785,11 +4421,15 @@ impl ScalarBackend {
                             if let (Some(vocoder), Some(factor)) =
                                 (&mut v.stretch, v.controls.stretch)
                             {
-                                wave_l = vocoder[0].process(wave_l, factor);
+                                wave_l = vocoder[0].process_with_scratch(
+                                    wave_l,
+                                    factor,
+                                    stretch_scratch,
+                                );
                                 // A mono chain carries one channel; the right is its
                                 // copy.
                                 wave_r = if v.filters_right.is_some() {
-                                    vocoder[1].process(wave_r, factor)
+                                    vocoder[1].process_with_scratch(wave_r, factor, stretch_scratch)
                                 } else {
                                     wave_l
                                 };
@@ -3953,8 +4593,11 @@ impl ScalarBackend {
                                                 lines.add(v.orbit, DELAY_SEND, send_frame, send);
                                             }
                                             None => {
-                                                orbit_inputs[v.orbit][0] += send[0];
-                                                orbit_inputs[v.orbit][1] += send[1];
+                                                let bus = &mut orbit_delays[v.orbit];
+                                                if bus.active {
+                                                    bus.block.input[0][i] += send[0];
+                                                    bus.block.input[1][i] += send[1];
+                                                }
                                             }
                                         }
                                     }
@@ -4106,8 +4749,11 @@ impl ScalarBackend {
                                                 lines.add(v.orbit, DELAY_SEND, send_frame, send);
                                             }
                                             None => {
-                                                orbit_inputs[v.orbit][0] += send[0];
-                                                orbit_inputs[v.orbit][1] += send[1];
+                                                let bus = &mut orbit_delays[v.orbit];
+                                                if bus.active {
+                                                    bus.block.input[0][i] += send[0];
+                                                    bus.block.input[1][i] += send[1];
+                                                }
                                             }
                                         }
                                     }
@@ -4181,62 +4827,55 @@ impl ScalarBackend {
                                     line.block.time_mod[i] += mod_adds.delay_time;
                                     line.block.feedback_mod[i] += mod_adds.delay_feedback;
                                 } else {
-                                    delay_time_mods[v.orbit] += mod_adds.delay_time;
-                                    delay_feedback_mods[v.orbit] += mod_adds.delay_feedback;
+                                    let bus = &mut orbit_delays[v.orbit];
+                                    if bus.active {
+                                        bus.block.time_mod[i] += mod_adds.delay_time;
+                                        bus.block.feedback_mod[i] += mod_adds.delay_feedback;
+                                    }
                                 }
                             }
                         }
-                    };
-                }
-                if any_plain {
-                    voice_sample_pass!(true);
-                } else {
-                    voice_sample_pass!(false);
-                }
-                // The level each note with an output lead gives its chain on
-                // the frame of its output.
-                while let Some(change) = level_changes.get(due)
-                    && change.frame <= abs
-                {
-                    let level = &mut insert_postgains[change.bus];
-                    level.own(change.owner, change.postgain, true, sample_rate);
-                    due += 1;
-                }
-                if let Some(lines) = send_lines.as_deref() {
-                    lines.apply_levels(abs, insert_postgains);
-                }
-                let mut buses = effect_buses;
-                while buses != 0 {
-                    let bus = buses.trailing_zeros() as usize;
-                    let level = &mut insert_postgains[bus];
-                    level.applied = level.value + level.offset.next();
-                    insert_postgain_blocks[bus][i] = level.applied;
-                    let fed = insert_blocks[bus][0][i] != 0.0 || insert_blocks[bus][1][i] != 0.0;
-                    level.unfed = if fed {
-                        0
-                    } else {
-                        level.unfed.saturating_add(1)
-                    };
-                    buses &= buses - 1;
-                }
-                // Every voice has now had its say about this sample, so what
-                // the senders built becomes what the receivers read next.
-                // Doing it here rather than per voice is what keeps a bus
-                // independent of the order voices happen to sit in.
-                for bus in bus_now.iter_mut() {
-                    *bus = [0.0; 2];
-                }
-                if abs & 127 == 0 {
-                    for (orbit, state) in djfs.iter_mut().enumerate() {
-                        state.modulation = djf_mods[orbit];
-                    }
-                }
-                for (orbit, bus) in self.orbit_delays.iter_mut().enumerate() {
-                    if bus.active {
-                        bus.block.input[0][i] = orbit_inputs[orbit][0];
-                        bus.block.input[1][i] = orbit_inputs[orbit][1];
-                        bus.block.time_mod[i] = delay_time_mods[orbit];
-                        bus.block.feedback_mod[i] = delay_feedback_mods[orbit];
+                        if full_pass {
+                            // The level each note with an output lead gives its chain on
+                            // the frame of its output.
+                            while let Some(change) = level_changes.get(due)
+                                && change.frame <= abs
+                            {
+                                let level = &mut insert_postgains[change.bus];
+                                level.own(change.owner, change.postgain, true, sample_rate);
+                                due += 1;
+                            }
+                            if let Some(lines) = send_lines.as_deref() {
+                                lines.apply_levels(abs, insert_postgains);
+                            }
+                            let mut buses = effect_buses;
+                            while buses != 0 {
+                                let bus = buses.trailing_zeros() as usize;
+                                let level = &mut insert_postgains[bus];
+                                level.applied = level.value + level.offset.next();
+                                insert_postgain_blocks[bus][i] = level.applied;
+                                let fed = insert_blocks[bus][0][i] != 0.0
+                                    || insert_blocks[bus][1][i] != 0.0;
+                                level.unfed = if fed {
+                                    0
+                                } else {
+                                    level.unfed.saturating_add(1)
+                                };
+                                buses &= buses - 1;
+                            }
+                            // Every voice has now had its say about this sample, so what
+                            // the senders built becomes what the receivers read next.
+                            // Doing it here rather than per voice is what keeps a bus
+                            // independent of the order voices happen to sit in.
+                            for bus in bus_now.iter_mut() {
+                                *bus = [0.0; 2];
+                            }
+                            if abs & 127 == 0 {
+                                for (orbit, state) in djfs.iter_mut().enumerate() {
+                                    state.modulation = djf_mods[orbit];
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -4805,21 +5444,21 @@ impl ScalarBackend {
                 for i in 0..sub_len {
                     sends[orbit][0][i] += instrument_reverb_sends[bus][0][i];
                     sends[orbit][1][i] += instrument_reverb_sends[bus][1][i];
-                    self.orbit_delays[orbit].block.input[0][i] += instrument_delay_sends[bus][0][i];
-                    self.orbit_delays[orbit].block.input[1][i] += instrument_delay_sends[bus][1][i];
+                    orbit_delays[orbit].block.input[0][i] += instrument_delay_sends[bus][0][i];
+                    orbit_delays[orbit].block.input[1][i] += instrument_delay_sends[bus][1][i];
                 }
             }
             // The sends that waited in the send lines for this block join
             // their orbits.
             if let Some(lines) = send_lines.as_deref_mut() {
                 let first = start + sub_start as u64;
-                let inputs = sends.iter_mut().zip(&mut self.orbit_delays);
+                let inputs = sends.iter_mut().zip(orbit_delays.iter_mut());
                 for (orbit, (reverb, delay)) in inputs.enumerate() {
                     lines.take(orbit, first, sub_len, reverb, &mut delay.block.input);
                 }
             }
             // Instrument sends join native sends before their returns are mixed.
-            for (bus, block) in self.orbit_delays.iter_mut().zip(blocks.iter_mut()) {
+            for (bus, block) in orbit_delays.iter_mut().zip(blocks.iter_mut()) {
                 if !bus.active {
                     continue;
                 }
@@ -4941,27 +5580,58 @@ impl ScalarBackend {
             let orbit_peaks = &mut self.orbit_peaks;
             let orbit_mix = &mut self.orbit_mix;
             let mut stems = self.stems.as_mut();
-            for i in 0..sub_len {
-                let abs = start + (sub_start + i) as u64;
-                let frame = sub_start + i;
-                let mut l = piano_mix[0][i];
-                let mut r = piano_mix[1][i];
-                for (orbit, block) in blocks.iter().enumerate() {
-                    let (mut bl, mut br) = (block[0][i], block[1][i]);
-                    let djf = &mut djfs[orbit];
-                    if djf.active {
-                        // The filter keeps processing zeros, so its state
-                        // rings out - run it even on silent frames.
-                        bl = djf.process(0, bl, sr);
-                        br = djf.process(1, br, sr);
+            let mut out_l = [0.0f32; crate::reverb::REVERB_BLOCK];
+            let mut out_r = [0.0f32; crate::reverb::REVERB_BLOCK];
+            if any_piano || has_inserts_or_lines {
+                out_l[..sub_len].copy_from_slice(&piano_mix[0][..sub_len]);
+                out_r[..sub_len].copy_from_slice(&piano_mix[1][..sub_len]);
+            }
+            let mut duck_buf = [1.0f32; crate::reverb::REVERB_BLOCK];
+            let sub_first = start + sub_start as u64;
+            let mut mix_mask = active_blocks;
+            while mix_mask != 0 {
+                let orbit = mix_mask.trailing_zeros() as usize;
+                mix_mask &= mix_mask - 1;
+                let block = &mut blocks[orbit];
+                let djf = &mut djfs[orbit];
+                if djf.active {
+                    // The filter keeps processing zeros, so its state
+                    // rings out - run it even on silent frames.
+                    for i in 0..sub_len {
+                        block[0][i] = djf.process(0, block[0][i], sr);
+                        block[1][i] = djf.process(1, block[1][i], sr);
                     }
+                }
+                let bl_slice = &block[0][..sub_len];
+                let br_slice = &block[1][..sub_len];
+                let mut nonzero = false;
+                for (&l, &r) in bl_slice.iter().zip(br_slice.iter()) {
+                    if l != 0.0 || r != 0.0 {
+                        nonzero = true;
+                        break;
+                    }
+                }
+                if !nonzero {
+                    continue;
+                }
+                // The whole orbit - dry and sends alike - lands on the
+                // outputs its FIRST voice keyed; see `orbit_channels`.
+                let ch_map = self.orbit_channels[orbit];
+                let orbit_gain = orbit_gains[orbit];
+                let duck_unity = ducks[orbit].fill_gains(sub_first, &mut duck_buf[..sub_len]);
+                let routed_away = routing && orbit_pairs[orbit] != 0;
+                let mut peak = orbit_peaks[orbit];
+                for i in 0..sub_len {
+                    let (bl, br) = (bl_slice[i], br_slice[i]);
                     if bl == 0.0 && br == 0.0 {
                         continue;
                     }
-                    // The whole orbit - dry and sends alike - lands on the
-                    // outputs its FIRST voice keyed; see `orbit_channels`.
-                    let (bl, br) = Self::route_channels(self.orbit_channels[orbit], bl, br);
-                    let gain = ducks[orbit].value_at(abs) * orbit_gains[orbit];
+                    let (bl, br) = Self::route_channels(ch_map, bl, br);
+                    let gain = if duck_unity {
+                        orbit_gain
+                    } else {
+                        duck_buf[i] * orbit_gain
+                    };
                     // A voice pushed past the `f32` range is silence on both
                     // sides of the mix, not a `NaN` on one channel and
                     // full scale on the other.
@@ -4971,7 +5641,7 @@ impl ScalarBackend {
                         silent_unless_finite(bl * gain),
                         silent_unless_finite(br * gain),
                     );
-                    orbit_peaks[orbit] = orbit_peaks[orbit].max(ol.abs().max(or.abs()));
+                    peak = peak.max(ol.abs().max(or.abs()));
                     // A stems render taps every orbit here: after its delay,
                     // reverb, DJF, channel map, duck and fader, before the
                     // pair it is routed to decides where it goes. Offline
@@ -4980,12 +5650,12 @@ impl ScalarBackend {
                     // seeds beyond them is the live keyboard's, which no
                     // score can reach.
                     if let Some(stems) = stems.as_deref_mut() {
-                        stems.tap(orbit, block_offset + frame, ol, or);
+                        stems.tap(orbit, block_offset + sub_start + i, ol, or);
                     }
                     // An orbit routed to another pair is kept apart for the
                     // device to place; the main pair sums the rest.
-                    if routing && orbit_pairs[orbit] != 0 {
-                        let capture_frame = block_offset + frame;
+                    if routed_away {
+                        let capture_frame = block_offset + sub_start + i;
                         if capture_frame < ORBIT_MIX_FRAMES {
                             let at = (orbit * ORBIT_MIX_FRAMES + capture_frame) * 2;
                             orbit_mix[at] = ol;
@@ -4993,11 +5663,15 @@ impl ScalarBackend {
                         }
                         continue;
                     }
-                    l += ol;
-                    r += or;
+                    out_l[i] += ol;
+                    out_r[i] += or;
                 }
-                out[frame * 2] = l;
-                out[frame * 2 + 1] = r;
+                orbit_peaks[orbit] = peak;
+            }
+            for i in 0..sub_len {
+                let frame = sub_start + i;
+                out[frame * 2] = out_l[i];
+                out[frame * 2 + 1] = out_r[i];
             }
             sub_start += sub_len;
         }

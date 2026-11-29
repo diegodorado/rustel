@@ -25,8 +25,38 @@ const LANES_PER_VECTOR: usize = 8;
 pub(super) const AVX2: StaticSupersawKernel = StaticSupersawKernel {
     kind: SupersawKernelKind::Avx2,
     render: avx2_render_static_lanes,
+    render_block: avx2_render_static_block,
     minimum_lanes: LANES_PER_VECTOR,
 };
+
+#[target_feature(enable = "avx2")]
+#[allow(clippy::too_many_arguments)]
+unsafe fn avx2_render_static_block(
+    phases: &mut [f32],
+    detune_ratios: &[f32],
+    count: usize,
+    frequency_hz: f32,
+    sample_rate: f32,
+    pan_gains: (f32, f32),
+    out_l: &mut [f32],
+    out_r: &mut [f32],
+) {
+    for (ol, or) in out_l.iter_mut().zip(out_r.iter_mut()) {
+        // SAFETY: caller established AVX2 and slice bounds.
+        let (l, r) = unsafe {
+            avx2_render_static_lanes(
+                phases,
+                detune_ratios,
+                count,
+                frequency_hz,
+                sample_rate,
+                pan_gains,
+            )
+        };
+        *ol = l;
+        *or = r;
+    }
+}
 
 /// # Safety
 ///

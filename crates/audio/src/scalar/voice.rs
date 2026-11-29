@@ -1831,6 +1831,34 @@ impl ScalarBackend {
         tables: &PeriodicWaveTables,
         sample_rate: f64,
     ) -> f32 {
+        // Fast path for the common 1-operator, 1-direct-route sine FM
+        // (`fm(index).fmh(ratio)` without envelope or feedback routes).
+        if let (Some(op), Some(route)) = (fm.operators[0], fm.routes[0])
+            && op.env.is_none()
+            && op.waveform == crate::backend::FmWave::Sine
+            && route.source == 1
+            && route.target == 0
+            && fm.operators[1..].iter().all(Option::is_none)
+            && fm.routes[1..].iter().all(Option::is_none)
+        {
+            let base = freq_hz * op.harmonicity;
+            let sig = tables.sample_sine(phases[0]);
+            let base_amount = match (route.mod_slot, live_index) {
+                (Some(0), Some(index)) => index,
+                _ => route.amount,
+            };
+            let amount = base_amount
+                + route
+                    .mod_slot
+                    .and_then(|slot| mod_adds.fm_index.get(usize::from(slot)).copied())
+                    .unwrap_or(0.0);
+            let osc_hz = base + mod_adds.fm_freq[0];
+            let p = &mut phases[0];
+            *p += f64::from(osc_hz) / sample_rate;
+            *p -= p.floor();
+            return sig * amount * base;
+        }
+
         // The depth automation is read from the start of the onset quantum.
         // Before that automation begins, depth remains at unity.
         let param_t = t - f32::from(quantum_skip) / sample_rate as f32;

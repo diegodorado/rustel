@@ -123,6 +123,12 @@ struct RampedLowpass {
     x2: f64,
     y1: f64,
     y2: f64,
+    b0: f64,
+    b1: f64,
+    b2: f64,
+    a1: f64,
+    a2: f64,
+    last_freq: f64,
 }
 
 impl RampedLowpass {
@@ -132,32 +138,47 @@ impl RampedLowpass {
             x2: 0.0,
             y1: 0.0,
             y2: 0.0,
+            b0: 0.0,
+            b1: 0.0,
+            b2: 0.0,
+            a1: 0.0,
+            a2: 0.0,
+            last_freq: f64::NAN,
         }
     }
 
-    fn process(&mut self, x: f64, frequency_hz: f64, sample_rate: f64) -> f64 {
+    #[inline]
+    fn process(&mut self, x: f64, frequency_hz: f64, inv_nyquist: f64, inv_2res: f64) -> f64 {
         // biquad.cc lowpass with Q in dB (0.0001), normalized frequency.
-        let frequency = (frequency_hz / (sample_rate * 0.5)).clamp(0.0, 1.0);
-        let (b0, b1, b2, a1, a2) = if frequency == 1.0 {
-            (1.0, 0.0, 0.0, 0.0, 0.0)
-        } else if frequency > 0.0 {
-            let resonance = 10.0f64.powf(0.0001 / 20.0);
-            let theta = std::f64::consts::PI * frequency;
-            let alpha = theta.sin() / (2.0 * resonance);
-            let cosine = theta.cos();
-            let beta = (1.0 - cosine) * 0.5;
-            let a0 = 1.0 + alpha;
-            (
-                beta / a0,
-                2.0 * beta / a0,
-                beta / a0,
-                -2.0 * cosine / a0,
-                (1.0 - alpha) / a0,
-            )
-        } else {
-            (0.0, 0.0, 0.0, 0.0, 0.0)
-        };
-        let y = b0 * x + b1 * self.x1 + b2 * self.x2 - a1 * self.y1 - a2 * self.y2;
+        if frequency_hz != self.last_freq {
+            self.last_freq = frequency_hz;
+            let frequency = (frequency_hz * inv_nyquist).clamp(0.0, 1.0);
+            let (b0, b1, b2, a1, a2) = if frequency == 1.0 {
+                (1.0, 0.0, 0.0, 0.0, 0.0)
+            } else if frequency > 0.0 {
+                let (sine, cosine) = crate::biquad::sin_cos_pi(frequency);
+                let alpha = sine * inv_2res;
+                let beta = (1.0 - cosine) * 0.5;
+                let inv_a0 = (1.0 + alpha).recip();
+                (
+                    beta * inv_a0,
+                    2.0 * beta * inv_a0,
+                    beta * inv_a0,
+                    -2.0 * cosine * inv_a0,
+                    (1.0 - alpha) * inv_a0,
+                )
+            } else {
+                (0.0, 0.0, 0.0, 0.0, 0.0)
+            };
+            self.b0 = b0;
+            self.b1 = b1;
+            self.b2 = b2;
+            self.a1 = a1;
+            self.a2 = a2;
+        }
+        let y = self.b0 * x + self.b1 * self.x1 + self.b2 * self.x2
+            - self.a1 * self.y1
+            - self.a2 * self.y2;
         self.x2 = self.x1;
         self.x1 = x;
         self.y2 = self.y1;
@@ -191,15 +212,19 @@ fn generate_channel(sample_rate: u32, params: ReverbParams, noise: &mut u64) -> 
     if params.lp_start_hz != 0.0 {
         let lp_start = f64::from(params.lp_start_hz).min(sr / 2.0);
         let lp_end = f64::from(params.lp_end_hz).min(sr / 2.0);
+        let inv_nyquist = 2.0 / sr;
+        let inv_2res = 0.5 / 10.0f64.powf(0.0001 / 20.0);
+        let inv_sr = 1.0 / sr;
+        let inv_decay = 1.0 / decay_time;
         let mut filter = RampedLowpass::new();
         for (j, value) in channel.iter_mut().enumerate() {
-            let t = j as f64 / sr;
+            let t = j as f64 * inv_sr;
             let frequency = if t >= decay_time {
                 lp_end
             } else {
-                lp_start + (lp_end - lp_start) * (t / decay_time)
+                lp_start + (lp_end - lp_start) * (t * inv_decay)
             };
-            *value = filter.process(f64::from(*value), frequency, sr) as f32;
+            *value = filter.process(f64::from(*value), frequency, inv_nyquist, inv_2res) as f32;
         }
     }
     channel

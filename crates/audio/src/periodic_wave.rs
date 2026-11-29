@@ -50,35 +50,119 @@ impl Complex {
 
 struct ShapeTables {
     samples: Box<[f32]>,
+    range_tables: [u8; MAX_RANGES],
     table_size: usize,
 }
 
 impl ShapeTables {
-    fn new(waveform: Waveform, table_size: usize, range_count: usize) -> Self {
-        let mut samples = vec![0.0; range_count * table_size].into_boxed_slice();
-        let mut normalization = 1.0f32;
-        for range in 0..range_count {
-            let partials = number_of_partials(table_size, range);
-            let table = inverse_table(waveform, table_size, partials);
-            if range == 0 {
-                let peak = table.iter().copied().map(f32::abs).fold(0.0, f32::max);
-                if peak > 0.0 {
-                    normalization = peak.recip();
-                }
-            }
-            let destination = &mut samples[range * table_size..(range + 1) * table_size];
-            for (destination, sample) in destination.iter_mut().zip(table) {
-                *destination = sample * normalization;
-            }
+    /// Sine carries only the fundamental partial; one table covers every range.
+    fn new_sine(table_size: usize) -> Self {
+        let mut samples = vec![0.0f32; table_size].into_boxed_slice();
+        let step = std::f64::consts::TAU / table_size as f64;
+        for (index, slot) in samples.iter_mut().enumerate() {
+            *slot = (step * index as f64).sin() as f32;
         }
         Self {
             samples,
+            range_tables: [0; MAX_RANGES],
             table_size,
         }
     }
 
+    fn new_bandlimited(
+        waveform: Waveform,
+        table_size: usize,
+        range_count: usize,
+        twiddles: &[Complex],
+        spectrum: &mut [Complex],
+    ) -> Self {
+        let max_harmonic = table_size / 2 - 1;
+        let odd_only = matches!(waveform, Waveform::Square | Waveform::Triangle);
+        let mut counts = [0usize; MAX_RANGES];
+        for (range, count) in counts.iter_mut().take(range_count).enumerate() {
+            let raw = number_of_partials(table_size, range).min(max_harmonic);
+            *count = if odd_only && raw > 0 {
+                (raw - 1) | 1
+            } else {
+                raw
+            };
+        }
+        let mut distinct = counts[..range_count].to_vec();
+        distinct.dedup();
+        let mut range_tables = [0u8; MAX_RANGES];
+        for (table, count) in range_tables.iter_mut().zip(&counts[..range_count]) {
+            *table = distinct
+                .iter()
+                .position(|candidate| candidate == count)
+                .expect("every count is among the distinct counts") as u8;
+        }
+
+        let mut samples = vec![0.0f32; distinct.len() * table_size].into_boxed_slice();
+        let nonzero: Vec<(usize, usize)> = distinct
+            .iter()
+            .copied()
+            .enumerate()
+            .filter(|&(_, partials)| partials > 0)
+            .collect();
+        let half_scale = table_size as f64 * 0.5;
+        let mut normalization = 1.0f32;
+
+        // Pack two real antisymmetric spectra `(A + i·B)` into one complex IFFT
+        // so two pitch ranges are synthesized per transform with full f64
+        // accuracy and zero per-range allocations.
+        for pair in nonzero.chunks(2) {
+            spectrum.fill(Complex::default());
+            let (slot_a, partials_a) = pair[0];
+            for harmonic in 1..=partials_a {
+                let coeff = coefficient(waveform, harmonic);
+                if coeff != 0.0 {
+                    let magnitude = coeff * half_scale;
+                    spectrum[harmonic].im = -magnitude;
+                    spectrum[table_size - harmonic].im = magnitude;
+                }
+            }
+            if let Some(&(_, partials_b)) = pair.get(1) {
+                for harmonic in 1..=partials_b {
+                    let coeff = coefficient(waveform, harmonic);
+                    if coeff != 0.0 {
+                        let magnitude = coeff * half_scale;
+                        spectrum[harmonic].re = magnitude;
+                        spectrum[table_size - harmonic].re = -magnitude;
+                    }
+                }
+            }
+            inverse_fft_with_twiddles(spectrum, twiddles);
+            if slot_a == 0 {
+                let peak = spectrum
+                    .iter()
+                    .map(|sample| (sample.re as f32).abs())
+                    .fold(0.0f32, f32::max);
+                if peak > 0.0 {
+                    normalization = peak.recip();
+                }
+            }
+            let dst_a = &mut samples[slot_a * table_size..(slot_a + 1) * table_size];
+            for (destination, sample) in dst_a.iter_mut().zip(spectrum.iter()) {
+                *destination = (sample.re as f32) * normalization;
+            }
+            if let Some(&(slot_b, _)) = pair.get(1) {
+                let dst_b = &mut samples[slot_b * table_size..(slot_b + 1) * table_size];
+                for (destination, sample) in dst_b.iter_mut().zip(spectrum.iter()) {
+                    *destination = (sample.im as f32) * normalization;
+                }
+            }
+        }
+        Self {
+            samples,
+            range_tables,
+            table_size,
+        }
+    }
+
+    #[inline]
     fn range(&self, range: usize) -> &[f32] {
-        &self.samples[range * self.table_size..(range + 1) * self.table_size]
+        let index = usize::from(self.range_tables[range]);
+        &self.samples[index * self.table_size..(index + 1) * self.table_size]
     }
 }
 
@@ -118,14 +202,34 @@ impl PeriodicWaveTables {
     pub(crate) fn new(sample_rate: u32) -> Self {
         let table_size = BUILTIN_TABLE_SIZE;
         let range_count = range_count(table_size);
+        let twiddles = inverse_fft_twiddles(table_size);
+        let mut spectrum = vec![Complex::default(); table_size];
         Self {
             sample_rate: sample_rate as f32,
             table_size,
             range_count,
-            sine: ShapeTables::new(Waveform::Sine, table_size, range_count),
-            square: ShapeTables::new(Waveform::Square, table_size, range_count),
-            sawtooth: ShapeTables::new(Waveform::Sawtooth, table_size, range_count),
-            triangle: ShapeTables::new(Waveform::Triangle, table_size, range_count),
+            sine: ShapeTables::new_sine(table_size),
+            square: ShapeTables::new_bandlimited(
+                Waveform::Square,
+                table_size,
+                range_count,
+                &twiddles,
+                &mut spectrum,
+            ),
+            sawtooth: ShapeTables::new_bandlimited(
+                Waveform::Sawtooth,
+                table_size,
+                range_count,
+                &twiddles,
+                &mut spectrum,
+            ),
+            triangle: ShapeTables::new_bandlimited(
+                Waveform::Triangle,
+                table_size,
+                range_count,
+                &twiddles,
+                &mut spectrum,
+            ),
         }
     }
 
@@ -187,7 +291,12 @@ impl PeriodicWaveTables {
     /// past Nyquist aliases instead of falling silent the way a culled
     /// band-limited table would.
     #[inline]
-    fn sample_sine(&self, phase: f64) -> f32 {
+    pub(crate) fn sine_table(&self) -> &[f32] {
+        self.sine.range(0)
+    }
+
+    #[inline]
+    pub(crate) fn sample_sine(&self, phase: f64) -> f32 {
         let table = self.sine.range(0);
         let table_size = table.len();
         let virtual_index = phase * table_size as f64;
@@ -196,6 +305,110 @@ impl PeriodicWaveTables {
         let next = (index + 1) & (table_size - 1);
         let fraction = (virtual_index - whole) as f32;
         table[index] + fraction * (table[next] - table[index])
+    }
+
+    /// Fill `out` with consecutive samples of a steady-frequency builtin
+    /// oscillator, advancing `*phase` by `step` per sample.
+    ///
+    /// Hoists waveform dispatch, band-limited table selection, and power-of-two
+    /// masking out of the per-sample loop while preserving bit-for-bit parity
+    /// with [`Self::sample`].
+    #[inline]
+    pub(crate) fn render_block(
+        &self,
+        waveform: Waveform,
+        phase: &mut f64,
+        step: f64,
+        selection: TableSelection,
+        out: &mut [f32],
+    ) {
+        let mut p = *phase;
+        let fast_unit = (0.0..1.0).contains(&p) && (0.0..1.0).contains(&step);
+        if waveform == Waveform::Sine {
+            let table = self.sine.range(0);
+            let mask = table.len() - 1;
+            let size = table.len() as f64;
+            if fast_unit {
+                for slot in out.iter_mut() {
+                    let virtual_index = p * size;
+                    let index = virtual_index as usize;
+                    let next = (index + 1) & mask;
+                    let fraction = (virtual_index - index as f64) as f32;
+                    *slot = table[index & mask] + fraction * (table[next] - table[index & mask]);
+                    p += step;
+                    if p >= 1.0 {
+                        p -= 1.0;
+                    }
+                }
+            } else {
+                for slot in out.iter_mut() {
+                    let virtual_index = p * size;
+                    let whole = virtual_index.floor();
+                    let index = whole as i64 as usize & mask;
+                    let next = (index + 1) & mask;
+                    let fraction = (virtual_index - whole) as f32;
+                    *slot = table[index] + fraction * (table[next] - table[index]);
+                    p += step;
+                    p -= p.floor();
+                }
+            }
+            *phase = p;
+            return;
+        }
+        let shape = match waveform {
+            Waveform::Square => &self.square,
+            Waveform::Sawtooth => &self.sawtooth,
+            Waveform::Triangle => &self.triangle,
+            Waveform::Sine => unreachable!("sine handled above"),
+        };
+        let higher = shape.range(selection.higher_range);
+        let lower = shape.range(selection.lower_range);
+        let range_fraction = selection.range_fraction;
+        let mask = higher.len() - 1;
+        let size = higher.len() as f64;
+        let same_table = higher.as_ptr() == lower.as_ptr() || range_fraction == 0.0;
+        if fast_unit && same_table {
+            for slot in out.iter_mut() {
+                let virtual_index = p * size;
+                let index = virtual_index as usize & mask;
+                let next = (index + 1) & mask;
+                let fraction = (virtual_index - (virtual_index as usize) as f64) as f32;
+                *slot = higher[index] + fraction * (higher[next] - higher[index]);
+                p += step;
+                if p >= 1.0 {
+                    p -= 1.0;
+                }
+            }
+        } else if fast_unit {
+            for slot in out.iter_mut() {
+                let virtual_index = p * size;
+                let whole = virtual_index as usize;
+                let index = whole & mask;
+                let next = (index + 1) & mask;
+                let fraction = (virtual_index - whole as f64) as f32;
+                let h = higher[index] + fraction * (higher[next] - higher[index]);
+                let l = lower[index] + fraction * (lower[next] - lower[index]);
+                *slot = h + range_fraction * (l - h);
+                p += step;
+                if p >= 1.0 {
+                    p -= 1.0;
+                }
+            }
+        } else {
+            for slot in out.iter_mut() {
+                let virtual_index = p * size;
+                let whole = virtual_index.floor();
+                let index = whole as i64 as usize & mask;
+                let next = (index + 1) & mask;
+                let fraction = (virtual_index - whole) as f32;
+                let h = higher[index] + fraction * (higher[next] - higher[index]);
+                let l = lower[index] + fraction * (lower[next] - lower[index]);
+                *slot = h + range_fraction * (l - h);
+                p += step;
+                p -= p.floor();
+            }
+        }
+        *phase = p;
     }
 }
 
@@ -294,22 +507,21 @@ fn coefficient(waveform: Waveform, harmonic: usize) -> f64 {
     }
 }
 
-fn inverse_table(waveform: Waveform, table_size: usize, partials: usize) -> Vec<f32> {
-    let mut spectrum = vec![Complex::default(); table_size];
-    for harmonic in 1..=partials.min(table_size / 2 - 1) {
-        let coefficient = coefficient(waveform, harmonic);
-        let magnitude = coefficient * table_size as f64 * 0.5;
-        spectrum[harmonic].im = -magnitude;
-        spectrum[table_size - harmonic].im = magnitude;
-    }
-    inverse_fft(&mut spectrum);
-    spectrum
-        .into_iter()
-        .map(|sample| sample.re as f32)
+fn inverse_fft_twiddles(len: usize) -> Vec<Complex> {
+    let half = len / 2;
+    let step = std::f64::consts::TAU / len as f64;
+    (0..half)
+        .map(|k| {
+            let angle = step * k as f64;
+            Complex {
+                re: angle.cos(),
+                im: angle.sin(),
+            }
+        })
         .collect()
 }
 
-fn inverse_fft(values: &mut [Complex]) {
+fn inverse_fft_with_twiddles(values: &mut [Complex], twiddles: &[Complex]) {
     let len = values.len();
     let mut reversed = 0usize;
     for index in 1..len {
@@ -324,24 +536,83 @@ fn inverse_fft(values: &mut [Complex]) {
         }
     }
 
-    let mut width = 2;
-    while width <= len {
-        let angle = std::f64::consts::TAU / width as f64;
-        let root = Complex {
-            re: angle.cos(),
-            im: angle.sin(),
+    // Width 2: root is 1, no complex multiply needed.
+    for start in (0..len).step_by(2) {
+        let even = values[start];
+        let odd = values[start + 1];
+        values[start] = even.add(odd);
+        values[start + 1] = even.sub(odd);
+    }
+
+    // Width 4: factors are (1, 0) and (0, 1).
+    for start in (0..len).step_by(4) {
+        let e0 = values[start];
+        let o0 = values[start + 2];
+        values[start] = e0.add(o0);
+        values[start + 2] = e0.sub(o0);
+
+        let e1 = values[start + 1];
+        let raw_o1 = values[start + 3];
+        let o1 = Complex {
+            re: -raw_o1.im,
+            im: raw_o1.re,
         };
+        values[start + 1] = e1.add(o1);
+        values[start + 3] = e1.sub(o1);
+    }
+
+    // Fused radix-4 (radix-2x2) passes for widths 16, 64, 256, 1024, 4096...
+    // Halves memory passes over the spectrum relative to radix-2 while
+    // retaining the exact same radix-2 bit-reversal order.
+    let mut q = 4;
+    while q * 4 <= len {
+        let width = q * 4;
+        let stride = len / width;
         for start in (0..len).step_by(width) {
-            let mut factor = Complex { re: 1.0, im: 0.0 };
-            for offset in 0..width / 2 {
-                let even = values[start + offset];
-                let odd = values[start + offset + width / 2].mul(factor);
-                values[start + offset] = even.add(odd);
-                values[start + offset + width / 2] = even.sub(odd);
-                factor = factor.mul(root);
+            for offset in 0..q {
+                let w1 = twiddles[offset * stride];
+                let w2 = twiddles[offset * (stride * 2)];
+                let i0 = start + offset;
+                let i1 = i0 + q;
+                let i2 = i1 + q;
+                let i3 = i2 + q;
+
+                let a0 = values[i0];
+                let a1 = values[i1].mul(w2);
+                let a2 = values[i2];
+                let a3 = values[i3].mul(w2);
+
+                let t0 = a0.add(a1);
+                let t1 = a0.sub(a1);
+                let t2 = a2.add(a3);
+                let t3 = a2.sub(a3);
+
+                let u2 = t2.mul(w1);
+                let p3 = t3.mul(w1);
+                let u3 = Complex {
+                    re: -p3.im,
+                    im: p3.re,
+                };
+
+                values[i0] = t0.add(u2);
+                values[i2] = t0.sub(u2);
+                values[i1] = t1.add(u3);
+                values[i3] = t1.sub(u3);
             }
         }
-        width *= 2;
+        q = width;
+    }
+    if q < len {
+        let half = q;
+        for start in (0..len).step_by(len) {
+            for offset in 0..half {
+                let factor = twiddles[offset];
+                let even = values[start + offset];
+                let odd = values[start + offset + half].mul(factor);
+                values[start + offset] = even.add(odd);
+                values[start + offset + half] = even.sub(odd);
+            }
+        }
     }
     let scale = 1.0 / len as f64;
     for value in values {

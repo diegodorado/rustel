@@ -17,8 +17,162 @@ const LANES_PER_VECTOR: usize = 4;
 pub(super) const NEON: StaticSupersawKernel = StaticSupersawKernel {
     kind: SupersawKernelKind::Neon,
     render: neon_render_static_lanes,
+    render_block: neon_render_static_block,
     minimum_lanes: LANES_PER_VECTOR,
 };
+
+/// Block-rate static supersaw renderer for aarch64 NEON: hoists per-lane
+/// step/reciprocal math and keeps lane phases in NEON registers across the
+/// block while matching per-frame rendering bit-for-bit.
+///
+/// # Safety
+///
+/// Same preconditions as [`neon_render_static_lanes`], plus `out_l.len() == out_r.len()`.
+#[target_feature(enable = "neon")]
+#[allow(clippy::too_many_arguments)]
+unsafe fn neon_render_static_block(
+    phases: &mut [f32],
+    detune_ratios: &[f32],
+    count: usize,
+    frequency_hz: f32,
+    sample_rate: f32,
+    (gain_l, gain_r): (f32, f32),
+    out_l: &mut [f32],
+    out_r: &mut [f32],
+) {
+    let frames = out_l.len().min(out_r.len());
+    if frames == 0 || count == 0 {
+        return;
+    }
+    let maximum_frequency = frequency_hz * detune_ratios[count - 1];
+    let minimum_frequency = frequency_hz * detune_ratios[0];
+    if !(sample_rate.is_finite()
+        && sample_rate > 0.0
+        && minimum_frequency.is_finite()
+        && minimum_frequency > 0.0
+        && maximum_frequency.is_finite()
+        && maximum_frequency < sample_rate)
+    {
+        for k in 0..frames {
+            let (l, r) = render_static_supersaw_lanes(
+                phases,
+                detune_ratios,
+                count,
+                frequency_hz,
+                sample_rate,
+                (gain_l, gain_r),
+            );
+            out_l[k] = l;
+            out_r[k] = r;
+        }
+        return;
+    }
+
+    out_l[..frames].fill(0.0);
+    out_r[..frames].fill(0.0);
+
+    let vectorized = count - count % LANES_PER_VECTOR;
+    let mut lane = 0;
+
+    // SAFETY: target feature guarantees NEON and `lane + 4 <= count`.
+    unsafe {
+        let zero = vdupq_n_f32(0.0);
+        let half = vdupq_n_f32(0.5);
+        let one = vdupq_n_f32(1.0);
+        let two = vdupq_n_f32(2.0);
+        let frequency = vdupq_n_f32(frequency_hz);
+        let rate = vdupq_n_f32(sample_rate);
+
+        while lane < vectorized {
+            let mut phase = vld1q_f32(phases.as_ptr().add(lane));
+            let ratios = vld1q_f32(detune_ratios.as_ptr().add(lane));
+            let quotient = vdivq_f32(vmulq_f32(frequency, ratios), rate);
+            let wrapped = vcgeq_f32(quotient, one);
+            let dt = vbslq_f32(wrapped, zero, quotient);
+            let blep_dt = vbslq_f32(vcgtq_f32(dt, half), vsubq_f32(one, dt), dt);
+            let positive_dt = vcgtq_f32(blep_dt, zero);
+            let inverse = vdivq_f32(one, vbslq_f32(positive_dt, blep_dt, one));
+            let one_minus_blep = vsubq_f32(one, blep_dt);
+
+            for (ol, or) in out_l[..frames].iter_mut().zip(&mut out_r[..frames]) {
+                let value = vsubq_f32(vmulq_f32(two, phase), one);
+                let low_position = vmulq_f32(phase, inverse);
+                let low_blep = vsubq_f32(
+                    vsubq_f32(
+                        vmulq_f32(two, low_position),
+                        vmulq_f32(low_position, low_position),
+                    ),
+                    one,
+                );
+                let high_position = vmulq_f32(vsubq_f32(phase, one), inverse);
+                let high_blep = vaddq_f32(
+                    vaddq_f32(
+                        vmulq_f32(high_position, high_position),
+                        vmulq_f32(two, high_position),
+                    ),
+                    one,
+                );
+                let low_mask = vcltq_f32(phase, blep_dt);
+                let high_mask = vcgtq_f32(phase, one_minus_blep);
+                let blep = vbslq_f32(low_mask, low_blep, vbslq_f32(high_mask, high_blep, zero));
+                let samples = vsubq_f32(value, blep);
+
+                let advanced = vaddq_f32(phase, dt);
+                phase = vbslq_f32(vcgtq_f32(advanced, one), vsubq_f32(advanced, one), advanced);
+
+                let mut values = [0.0f32; LANES_PER_VECTOR];
+                vst1q_f32(values.as_mut_ptr(), samples);
+                *ol = (((*ol + values[0] * gain_l) + values[1] * gain_r) + values[2] * gain_l)
+                    + values[3] * gain_r;
+                *or = (((*or + values[0] * gain_r) + values[1] * gain_l) + values[2] * gain_r)
+                    + values[3] * gain_l;
+            }
+            vst1q_f32(phases.as_mut_ptr().add(lane), phase);
+            lane += LANES_PER_VECTOR;
+        }
+    }
+
+    let (mut gl, mut gr) = (gain_l, gain_r);
+    for (phase_slot, &ratio) in phases[lane..count]
+        .iter_mut()
+        .zip(&detune_ratios[lane..count])
+    {
+        let dt = saw_step(frequency_hz * ratio / sample_rate);
+        let blep_dt = dt.min(1.0 - dt);
+        let mut p = *phase_slot;
+        if blep_dt <= 0.0 {
+            for (ol, or) in out_l[..frames].iter_mut().zip(&mut out_r[..frames]) {
+                let value = 2.0 * p - 1.0;
+                *ol += value * gl;
+                *or += value * gr;
+                let adv = p + dt;
+                p = if adv > 1.0 { adv - 1.0 } else { adv };
+            }
+        } else {
+            let invdt = 1.0 / blep_dt;
+            let hi = 1.0 - blep_dt;
+            for (ol, or) in out_l[..frames].iter_mut().zip(&mut out_r[..frames]) {
+                let v = 2.0 * p - 1.0;
+                let blep = if p < blep_dt {
+                    let u = p * invdt;
+                    2.0 * u - u * u - 1.0
+                } else if p > hi {
+                    let u = (p - 1.0) * invdt;
+                    u * u + 2.0 * u + 1.0
+                } else {
+                    0.0
+                };
+                let value = v - blep;
+                *ol += value * gl;
+                *or += value * gr;
+                let adv = p + dt;
+                p = if adv > 1.0 { adv - 1.0 } else { adv };
+            }
+        }
+        *phase_slot = p;
+        std::mem::swap(&mut gl, &mut gr);
+    }
+}
 
 /// # Safety
 ///
@@ -304,6 +458,83 @@ mod tests {
             for (lane, (actual, expected)) in actual_phases.iter().zip(&expected_phases).enumerate()
             {
                 assert_eq!(actual.to_bits(), expected.to_bits(), "phase {frame}:{lane}");
+            }
+        }
+    }
+
+    #[test]
+    fn neon_block_matches_scalar_bit_for_bit() {
+        if !std::arch::is_aarch64_feature_detected!("neon") {
+            return;
+        }
+        let ratios = ratios();
+        let frames = if cfg!(miri) { 8 } else { 512 };
+        for count in [1, 4, 5, 7, 8, 15, 16, 31, 32] {
+            for (frequency_hz, sample_rate, pan_gains) in [
+                (55.0, 44_100.0, (0.2, 0.9)),
+                (440.0, 48_000.0, (0.7, 0.3)),
+                (18_000.0, 96_000.0, (1.0, 0.0)),
+            ] {
+                let mut exp_phases = phases();
+                let mut neon_phases = exp_phases;
+                let mut scalar_blk_phases = exp_phases;
+                let mut exp_l = vec![0.0f32; frames];
+                let mut exp_r = vec![0.0f32; frames];
+                for frame in 0..frames {
+                    let (l, r) = render_static_supersaw_lanes(
+                        &mut exp_phases,
+                        &ratios,
+                        count,
+                        frequency_hz,
+                        sample_rate,
+                        pan_gains,
+                    );
+                    exp_l[frame] = l;
+                    exp_r[frame] = r;
+                }
+                let mut got_l = vec![0.0f32; frames];
+                let mut got_r = vec![0.0f32; frames];
+                // SAFETY: checked NEON above and arrays are in bounds.
+                unsafe {
+                    neon_render_static_block(
+                        &mut neon_phases,
+                        &ratios,
+                        count,
+                        frequency_hz,
+                        sample_rate,
+                        pan_gains,
+                        &mut got_l,
+                        &mut got_r,
+                    );
+                }
+                let mut blk_l = vec![0.0f32; frames];
+                let mut blk_r = vec![0.0f32; frames];
+                crate::supersaw_kernel::render_static_supersaw_block_scalar(
+                    &mut scalar_blk_phases,
+                    &ratios,
+                    count,
+                    frequency_hz,
+                    sample_rate,
+                    pan_gains,
+                    &mut blk_l,
+                    &mut blk_r,
+                );
+                for f in 0..frames {
+                    assert_eq!(got_l[f].to_bits(), exp_l[f].to_bits(), "neon L {count}:{f}");
+                    assert_eq!(got_r[f].to_bits(), exp_r[f].to_bits(), "neon R {count}:{f}");
+                    assert_eq!(
+                        blk_l[f].to_bits(),
+                        exp_l[f].to_bits(),
+                        "scalar L {count}:{f}"
+                    );
+                    assert_eq!(
+                        blk_r[f].to_bits(),
+                        exp_r[f].to_bits(),
+                        "scalar R {count}:{f}"
+                    );
+                }
+                assert_eq!(neon_phases, exp_phases, "neon phases {count}");
+                assert_eq!(scalar_blk_phases, exp_phases, "scalar phases {count}");
             }
         }
     }
