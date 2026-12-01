@@ -211,28 +211,17 @@ If Rustel is part of your music-making, consider a donation to support its
 development. Any amount is appreciated.
 
 **Ethereum and EVM chains**
-
 ```text
 0x6900e16f4322130c54Ced2D80c12D396aA6d190f
 ```
-
-[View on Etherscan](https://etherscan.io/address/0x6900e16f4322130c54Ced2D80c12D396aA6d190f)
-
 **Solana**
-
 ```text
 G4CDtCk27aR1inbFreVKX6JGiAd1sS2RJG4fAatyWyva
 ```
-
-[View on Solscan](https://solscan.io/account/G4CDtCk27aR1inbFreVKX6JGiAd1sS2RJG4fAatyWyva)
-
 **Bitcoin**
-
 ```text
 bc1q37fzxnvrf9s9vlynq9hfmk5tn48qurhs8k78ws
 ```
-
-[View on mempool.space](https://mempool.space/address/bc1q37fzxnvrf9s9vlynq9hfmk5tn48qurhs8k78ws)
 
 ## License and credit
 
