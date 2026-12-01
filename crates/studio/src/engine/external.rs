@@ -127,7 +127,18 @@ impl StudioEngine {
         let runway = self.master.limiter_latency_frames(sample_rate);
         let base = self.midi_clock.instant_for(device_now, target_time)
             + Duration::from_secs_f64(runway as f64 / f64::from(sample_rate));
-        rustel_runtime::midi_bridge::shift_instant(base, self.midi_offset_secs(port))
+        let due = rustel_runtime::midi_bridge::shift_instant(base, self.midi_offset_secs(port));
+        // An onset too close for its earlier offset goes out at once. With a
+        // past time, the sender can drop it as late.
+        due.max(base.min(Instant::now()))
+    }
+
+    /// How far [`Self::midi_instant_for`] places an onset after its frame:
+    /// the limiter's runway plus a later offset. An earlier offset gives 0.
+    fn midi_delay_frames(&self, port: &str, sample_rate: u32) -> u64 {
+        let runway = self.master.limiter_latency_frames(sample_rate) as f64;
+        let offset = self.midi_offset_secs(port) * f64::from(sample_rate);
+        (runway + offset).max(0.0).ceil() as u64
     }
 
     /// Hand this turn's `.midi()` onsets to their ports through
@@ -215,10 +226,12 @@ impl StudioEngine {
             let batch =
                 self.midi_note_order
                     .stamp_batch(&intent.port, intent.target_time, base, &planned);
-            match self.midi_outputs.submit_batch_for_generation_at(
+            let delay_frames = self.midi_delay_frames(&intent.port, sample_rate);
+            match self.midi_outputs.submit_delayed_batch_for_generation_at(
                 intent.generation,
                 &intent.port,
                 rustel_runtime::midi_bridge::onset_frame_at(intent.target_time, sample_rate),
+                delay_frames,
                 batch,
             ) {
                 Ok(true) => self.pending_accepted_audio.push(UiAcceptedOnset::external(
