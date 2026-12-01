@@ -275,6 +275,10 @@ impl App {
                 self.dispatch_editor(Command::ToggleComment)?;
                 Ok(true)
             }
+            Do::Format => {
+                self.format_current_selection();
+                Ok(true)
+            }
             Do::Find => {
                 self.open_find();
                 Ok(true)

@@ -100,3 +100,58 @@ fn a_number_becomes_a_fader_and_the_form_writes_the_call() {
         "editing a fader does not start playback"
     );
 }
+
+#[test]
+fn selection_stacks_and_unstacks_lanes_and_edit_menu_formats_selection() {
+    let mut studio = hermetic();
+    studio.set_score(
+        "$: s(\"bd*4\").gain( 1 )\n$: s(\"hh*8\").gain( .4 )\n$: s(\"cp\").gain( .2 )\n",
+    );
+    studio.set_caret(0);
+
+    // Edit > Format (F1 -> e -> t) on a bare caret formats only the current lane root.
+    studio.press(KeyCode::F(1), KeyModifiers::NONE);
+    studio.press(KeyCode::Char('e'), KeyModifiers::NONE);
+    studio.press(KeyCode::Char('t'), KeyModifiers::NONE);
+    assert_eq!(studio.status(), "formatted");
+    assert_eq!(
+        studio.source(),
+        "$: s(\"bd*4\").gain(1)\n$: s(\"hh*8\").gain( .4 )\n$: s(\"cp\").gain( .2 )\n"
+    );
+
+    // Select across the first two lanes with Shift+Down, then press ^J -> Enter.
+    studio.set_caret(0);
+    studio.press(KeyCode::Down, KeyModifiers::SHIFT);
+    studio.press(KeyCode::Right, KeyModifiers::SHIFT);
+    studio.press(KeyCode::Char('j'), KeyModifiers::CONTROL);
+    row_containing(&studio.rows(), "fold 2 lanes into stack");
+    studio.press(KeyCode::Enter, KeyModifiers::NONE);
+    assert_eq!(studio.status(), "stacked 2 lanes");
+    assert_eq!(
+        studio.source(),
+        "$: stack(\n  s(\"bd*4\").gain(1),\n  s(\"hh*8\").gain( .4 ),\n)\n$: s(\"cp\").gain( .2 )\n"
+    );
+    assert!(!studio.is_evaluating(), "stacking does not evaluate");
+
+    // Select all then Edit > Format formats both roots and spaces the lanes.
+    studio.press(KeyCode::Char('a'), KeyModifiers::CONTROL);
+    studio.press(KeyCode::F(1), KeyModifiers::NONE);
+    studio.press(KeyCode::Char('e'), KeyModifiers::NONE);
+    studio.press(KeyCode::Char('t'), KeyModifiers::NONE);
+    assert_eq!(studio.status(), "formatted");
+    assert_eq!(
+        studio.source(),
+        "$: stack(\n  s(\"bd*4\").gain(1),\n  s(\"hh*8\").gain(.4),\n)\n\n$: s(\"cp\").gain(.2)\n"
+    );
+
+    // Caret on the stack lane; ^J -> Enter unstacks it cleanly.
+    studio.set_caret(0);
+    studio.press(KeyCode::Char('j'), KeyModifiers::CONTROL);
+    row_containing(&studio.rows(), "split 2 voices to lanes");
+    studio.press(KeyCode::Enter, KeyModifiers::NONE);
+    assert_eq!(studio.status(), "unstacked into 2 lanes");
+    assert_eq!(
+        studio.source(),
+        "$: s(\"bd*4\").gain(1)\n\n$: s(\"hh*8\").gain(.4)\n\n$: s(\"cp\").gain(.2)\n"
+    );
+}

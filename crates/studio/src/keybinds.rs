@@ -102,6 +102,8 @@ pub enum BindAction {
     Paste,
     SelectAll,
     ToggleComment,
+    /// Format the current line or selection (matched to its enclosing root).
+    Format,
     /// Find text in the focused score.
     Find,
     FirstError,
@@ -141,7 +143,7 @@ pub enum BindAction {
 
 impl BindAction {
     /// Every action, in the order the Keybinds page lists them.
-    pub const ALL: [BindAction; 61] = [
+    pub const ALL: [BindAction; 62] = [
         // Transport
         Self::Evaluate,
         Self::Stop,
@@ -181,6 +183,7 @@ impl BindAction {
         Self::Paste,
         Self::SelectAll,
         Self::ToggleComment,
+        Self::Format,
         Self::Find,
         Self::FirstError,
         // Scenes
@@ -251,6 +254,7 @@ impl BindAction {
             Self::Paste => "paste",
             Self::SelectAll => "select-all",
             Self::ToggleComment => "comment",
+            Self::Format => "format",
             Self::Find => "find",
             Self::FirstError => "first-error",
             Self::NewScene => "new-scene",
@@ -325,6 +329,7 @@ impl BindAction {
             Self::Paste => "paste",
             Self::SelectAll => "select all",
             Self::ToggleComment => "comment or uncomment",
+            Self::Format => "format",
             Self::Find => "find text",
             Self::FirstError => "first error / locate cursor",
             Self::NewScene => "new scene",
@@ -426,6 +431,7 @@ impl BindAction {
             Self::Paste => ctrl(Char('v')),
             Self::SelectAll => ctrl(Char('a')),
             Self::ToggleComment => ctrl(Char('/')),
+            Self::Format => plain(F(12)), // unused: ships unbound; Edit > Format or learn a key
             // Ctrl+Shift+F is the familiar find chord, but nearly every
             // terminal keeps it. Y is free on all shipped profiles but Hyper.
             Self::Find => ctrl_shift(Char('y')),
@@ -1200,6 +1206,7 @@ pub const SHIPS_UNBOUND: &[BindAction] = &[
     BindAction::OpenGlobalPrebake,
     BindAction::OpenLocalPrebake,
     BindAction::CopyWithPrebakes,
+    BindAction::Format,
     BindAction::ShowFile,
     BindAction::RenameFile,
     BindAction::DeleteSample,

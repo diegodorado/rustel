@@ -242,6 +242,18 @@ impl LspServer {
                     write_result(writer, id, result)?;
                 }
             }
+            "textDocument/formatting" => {
+                if let Some(id) = id {
+                    let result = self.handle_formatting(params);
+                    write_result(writer, id, result)?;
+                }
+            }
+            "textDocument/rangeFormatting" => {
+                if let Some(id) = id {
+                    let result = self.handle_range_formatting(params);
+                    write_result(writer, id, result)?;
+                }
+            }
             _ => {
                 if let Some(id) = id {
                     write_error(
@@ -291,6 +303,111 @@ impl LspServer {
             return Value::Null;
         }
         format_signature_help(&entry, active_param)
+    }
+
+    fn format_options_for(params: &Value) -> rustel_runtime::FormatOptions {
+        let prefs = rustel_studio::prefs::StudioPrefs::load().format;
+        let mut options = prefs
+            .as_ref()
+            .map_or_else(rustel_runtime::FormatOptions::default, |p| {
+                p.to_settings().options
+            });
+        // Honor LSP tabSize / insertSpaces when not explicitly pinned in studio.json.
+        if let Some(lsp_opts) = params.get("options") {
+            if prefs.as_ref().and_then(|p| p.indent_width).is_none()
+                && let Some(tab_size) = lsp_opts.get("tabSize").and_then(Value::as_u64)
+            {
+                options.indent_width = tab_size as usize;
+            }
+            if prefs.as_ref().and_then(|p| p.use_tabs).is_none()
+                && let Some(insert_spaces) = lsp_opts.get("insertSpaces").and_then(Value::as_bool)
+            {
+                options.use_tabs = !insert_spaces;
+            }
+        }
+        options
+    }
+
+    fn handle_formatting(&self, params: &Value) -> Value {
+        let Some(uri) = params
+            .get("textDocument")
+            .and_then(|doc| doc.get("uri"))
+            .and_then(Value::as_str)
+        else {
+            return json!([]);
+        };
+        let Some(doc) = self.documents.get(uri) else {
+            return json!([]);
+        };
+        let options = Self::format_options_for(params);
+        let Ok(formatted) = rustel_runtime::format_score(doc, &options) else {
+            return json!([]);
+        };
+        if formatted == *doc {
+            return json!([]);
+        }
+        let (end_line, end_char) = offset_to_utf16_position(doc, doc.len());
+        json!([{
+            "range": {
+                "start": { "line": 0, "character": 0 },
+                "end": { "line": end_line, "character": end_char },
+            },
+            "newText": formatted,
+        }])
+    }
+
+    fn handle_range_formatting(&self, params: &Value) -> Value {
+        let Some(uri) = params
+            .get("textDocument")
+            .and_then(|doc| doc.get("uri"))
+            .and_then(Value::as_str)
+        else {
+            return json!([]);
+        };
+        let Some(doc) = self.documents.get(uri) else {
+            return json!([]);
+        };
+        let Some(range) = params.get("range") else {
+            return json!([]);
+        };
+        let (Some(start_line), Some(start_char), Some(end_line), Some(end_char)) = (
+            range
+                .get("start")
+                .and_then(|pos| pos.get("line"))
+                .and_then(Value::as_u64),
+            range
+                .get("start")
+                .and_then(|pos| pos.get("character"))
+                .and_then(Value::as_u64),
+            range
+                .get("end")
+                .and_then(|pos| pos.get("line"))
+                .and_then(Value::as_u64),
+            range
+                .get("end")
+                .and_then(|pos| pos.get("character"))
+                .and_then(Value::as_u64),
+        ) else {
+            return json!([]);
+        };
+        let start = utf16_position_to_offset(doc, start_line as u32, start_char as u32);
+        let end = utf16_position_to_offset(doc, end_line as u32, end_char as u32);
+        let options = Self::format_options_for(params);
+        let Ok(Some(edit)) = rustel_runtime::format_selection(doc, start..end, &options) else {
+            return json!([]);
+        };
+        if doc.get(edit.range.clone()) == Some(edit.replacement.as_str()) {
+            return json!([]);
+        }
+        let (edit_start_line, edit_start_char) = offset_to_utf16_position(doc, edit.range.start);
+        let (edit_end_line, edit_end_char) = offset_to_utf16_position(doc, edit.range.end);
+        json!([{
+            "range": {
+                "start": { "line": edit_start_line, "character": edit_start_char },
+                "end": { "line": edit_end_line, "character": edit_end_char },
+            },
+            "newText": edit.replacement,
+        }])
     }
 
     fn handle_hover(&self, params: &Value) -> Value {
@@ -702,6 +819,8 @@ fn initialize_result() -> Value {
                 "triggerCharacters": [".", "\"", "'"]
             },
             "hoverProvider": true,
+            "documentFormattingProvider": true,
+            "documentRangeFormattingProvider": true,
             "signatureHelpProvider": {
                 "triggerCharacters": ["(", ","]
             }
@@ -1719,5 +1838,129 @@ mod tests {
             kabel.iter().any(|l| l == "sine"),
             "KabelSalat completions inside K(...): {kabel:?}"
         );
+    }
+
+    #[test]
+    fn document_formatting_formats_strudel_scores_and_skips_syntax_errors() {
+        let uri = "file:///score.strudel";
+        let broken_uri = "file:///broken.strudel";
+        let mut input = Vec::new();
+        input.extend(frame(&json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {}
+        })));
+        input.extend(frame(&json!({
+            "jsonrpc": "2.0",
+            "method": "textDocument/didOpen",
+            "params": {
+                "textDocument": {
+                    "uri": uri,
+                    "languageId": "strudel",
+                    "version": 1,
+                    "text": "$: s(\"bd\").gain( 1 )\n$: s(\"hh\").gain( .4 )"
+                }
+            }
+        })));
+        input.extend(frame(&json!({
+            "jsonrpc": "2.0",
+            "method": "textDocument/didOpen",
+            "params": {
+                "textDocument": {
+                    "uri": broken_uri,
+                    "languageId": "strudel",
+                    "version": 1,
+                    "text": "$: s(\"bd\""
+                }
+            }
+        })));
+        input.extend(frame(&json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "textDocument/formatting",
+            "params": {
+                "textDocument": { "uri": uri },
+                "options": { "tabSize": 2, "insertSpaces": true }
+            }
+        })));
+        input.extend(frame(&json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "textDocument/formatting",
+            "params": {
+                "textDocument": { "uri": broken_uri },
+                "options": { "tabSize": 2, "insertSpaces": true }
+            }
+        })));
+        input.extend(frame(&json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "textDocument/rangeFormatting",
+            "params": {
+                "textDocument": { "uri": uri },
+                "range": {
+                    "start": { "line": 0, "character": 0 },
+                    "end": { "line": 0, "character": 12 }
+                },
+                "options": { "tabSize": 2, "insertSpaces": true }
+            }
+        })));
+        input.extend(frame(&json!({
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "shutdown"
+        })));
+        input.extend(frame(&json!({
+            "jsonrpc": "2.0",
+            "method": "exit"
+        })));
+
+        let mut output = Vec::new();
+        serve(io::Cursor::new(input), &mut output).expect("serve");
+        let messages = read_all_frames(&output);
+
+        let init = messages
+            .iter()
+            .find(|m| m.get("id") == Some(&json!(1)))
+            .expect("init response");
+        assert_eq!(
+            init["result"]["capabilities"]["documentFormattingProvider"],
+            true
+        );
+        assert_eq!(
+            init["result"]["capabilities"]["documentRangeFormattingProvider"],
+            true
+        );
+
+        let formatted_edits = messages
+            .iter()
+            .find(|m| m.get("id") == Some(&json!(2)))
+            .expect("format response")["result"]
+            .as_array()
+            .expect("edits");
+        assert_eq!(formatted_edits.len(), 1);
+        let new_text = formatted_edits[0]["newText"].as_str().expect("newText");
+        assert!(new_text.contains("$: s(\"bd\")"), "{new_text}");
+        assert!(new_text.contains("$: s(\"hh\")"), "{new_text}");
+
+        let broken_edits = messages
+            .iter()
+            .find(|m| m.get("id") == Some(&json!(3)))
+            .expect("broken format response")["result"]
+            .as_array()
+            .expect("edits");
+        assert!(broken_edits.is_empty());
+
+        let range_edits = messages
+            .iter()
+            .find(|m| m.get("id") == Some(&json!(4)))
+            .expect("range format response")["result"]
+            .as_array()
+            .expect("range edits");
+        assert_eq!(range_edits.len(), 1);
+        assert_eq!(range_edits[0]["range"]["start"]["line"], 0);
+        assert_eq!(range_edits[0]["range"]["end"]["line"], 0);
+        assert_eq!(range_edits[0]["newText"], "$: s(\"bd\").gain(1)");
     }
 }

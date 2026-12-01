@@ -85,6 +85,8 @@ pub enum MenuAction {
     Paste,
     SelectAll,
     ToggleComment,
+    /// Format the selected line(s) or enclosing statement root.
+    Format,
     /// Search the focused score with a regular expression.
     Find,
     FirstError,
@@ -1613,6 +1615,7 @@ pub fn menus(cx: &MenuContext) -> Vec<Menu> {
                 'm',
                 hint(BindAction::ToggleComment),
             ),
+            MenuItem::action(MenuAction::Format, "Format", 't', hint(BindAction::Format)),
             MenuItem::action(
                 MenuAction::Find,
                 "Find\u{2026}",
@@ -2275,6 +2278,7 @@ mod tests {
             (BindAction::OpenGlobalPrebake, MenuAction::GlobalPrebake),
             (BindAction::OpenLocalPrebake, MenuAction::LocalPrebake),
             (BindAction::CopyWithPrebakes, MenuAction::CopyWithPrebakes),
+            (BindAction::Format, MenuAction::Format),
             (BindAction::PianoMode, MenuAction::PianoMode),
             (BindAction::SetPanel, MenuAction::SetPanel),
             (BindAction::HopPane, MenuAction::HopPane),
