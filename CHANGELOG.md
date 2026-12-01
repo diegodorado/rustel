@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- `pattern.print()` writes the time and the values of each event to the log when the event sounds, as `[print(line:1)] 0.25    : s:sd`. `round` and `padding` set the digits of the time. In Studio, `_print()` shows the newest events under its line instead.
+- `groupmod` (or `gmod`) changes `gain`, `lpf`, `lpq` and `fm` on the notes of a `group` while they play, live and in exports, as in `note("c2").group(1).groupmod(lpf("400 800"))`.
+- Vim mode: `gcc` and `gc` with a motion or text object comment and uncomment lines. Dot repeats them.
+
+### Sound changes
+
+- Changed: `ftype(1)` selects the ladder filter. The ladder replaces only the low-pass; `hpf` and `bpf` keep one biquad stage.
+
 ## v0.1.11
 
 - Faster audio DSP rendering, reverb impulse generation, and filter/supersaw paths with lower memory use (~8 MiB less RAM).

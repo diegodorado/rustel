@@ -1171,8 +1171,12 @@ impl VisualState {
         self.timeline_events().map(|entry| &entry.event)
     }
 
+    /// The notes. A `groupmod` update only marks its source.
     fn timeline_events(&self) -> impl Iterator<Item = &TimelineEvent> {
-        self.events.iter().chain(self.previews.iter())
+        self.events
+            .iter()
+            .chain(self.previews.iter())
+            .filter(|entry| !entry.event.group_update)
     }
 
     fn prune(&mut self) {
@@ -1690,6 +1694,7 @@ pub fn render(request: VisualRequest<'_>, area: Rect, buffer: &mut Buffer) {
         "spectrum" => Spectrum::new(&request).render(area, buffer),
         #[cfg(feature = "video")]
         "video" => Video::new(&request).render(area, buffer),
+        "print" => render_print(&request, area, buffer),
         kind => note(
             &request,
             buffer,
@@ -2517,6 +2522,54 @@ fn render_now_playing(
             "▹ -",
             usize::from(area.width),
             Style::default().fg(theme.muted),
+        );
+    }
+}
+
+/// The events of one pattern as text, as `print()` logs them: each with its
+/// time and values, the newest on the last line. The area sets how many
+/// events show.
+fn render_print(request: &VisualRequest<'_>, area: Rect, buffer: &mut Buffer) {
+    let digits = |name, default| {
+        request
+            .options
+            .number(name)
+            .filter(|digits| digits.is_finite())
+            .map_or(default, |digits| digits as u32)
+    };
+    let format = rustel_core::PrintFormat::new(
+        1,
+        digits("round", rustel_core::PrintFormat::DEFAULT_ROUND),
+        digits("padding", rustel_core::PrintFormat::DEFAULT_PADDING),
+    );
+    let now = request.state.current_clock().map(|(seconds, _, _)| seconds);
+    let mut sounded = request
+        .state
+        .events()
+        .filter(|event| {
+            request
+                .slot
+                .is_none_or(|slot| event.ui_visuals & (1_u64 << slot) != 0)
+        })
+        .filter(|event| !is_preview(event) && now.is_some_and(|now| event.target_time <= now))
+        .filter_map(|event| Some((onset_cycle(event)?, event)))
+        .collect::<Vec<_>>();
+    if sounded.is_empty() {
+        note(request, buffer, area, "waiting for the first event");
+        return;
+    }
+    sounded.sort_by(|(_, a), (_, b)| a.target_time.total_cmp(&b.target_time));
+    let first = sounded.len().saturating_sub(usize::from(area.height));
+    for (y, (begin, event)) in (area.y..).zip(&sounded[first..]) {
+        let color = request
+            .event_color(event)
+            .unwrap_or(request.theme.foreground);
+        buffer.set_stringn(
+            area.x,
+            y,
+            format.entry(*begin, event.value.as_deref().unwrap_or_default()),
+            usize::from(area.width),
+            Style::default().fg(color),
         );
     }
 }
@@ -3848,6 +3901,12 @@ pub(super) const PAINTER_TERMINAL: &[PainterTerminal] = &[
         numbers: &[],
     },
     PainterTerminal {
+        painter: "print",
+        entry: "print() writes to the log. _print() shows the events in six rows under its own line, the newest last, and writes nothing to the log.",
+        options: &[],
+        numbers: &[],
+    },
+    PainterTerminal {
         painter: "markcss",
         entry: "Accepted and never drawn: the studio highlights sounding events in its own theme's colours, which a CSS rule cannot describe.",
         options: &[],
@@ -3900,6 +3959,29 @@ pub(super) fn painter_terminal_number(
 
 /// The painters' entries, in the order the renderer dispatches them.
 pub(super) const REFERENCE_ENTRIES: &[ReferenceEntry] = &[
+    ReferenceEntry {
+        name: "_print",
+        synonyms: &[],
+        summary: "Shows the time and the values of each event under the call.",
+        description: "Shows each event that has sounded, with its time in cycles and its values. `print` writes the same text to the log.",
+        params: &[
+            ReferenceParam {
+                name: "round",
+                r#type: "number",
+                description: "decimal digits for the event time. defaults to 4. `0` shows only the cycle",
+            },
+            ReferenceParam {
+                name: "padding",
+                r#type: "number",
+                description: "integer digits reserved for the cycle. defaults to 3",
+            },
+        ],
+        examples: &["s(\"bd sd hh cp\")._print()"],
+        tags: &["visualization"],
+        no_autocomplete: false,
+        deprecated: false,
+        origin: "rustel",
+    },
     ReferenceEntry {
         name: "pianoroll",
         synonyms: &[],
@@ -4467,6 +4549,7 @@ mod tests {
             color: None,
             label: Some("bd".to_owned()),
             active_label: None,
+            group_update: false,
             scale: None,
             frequency_hz: None,
             gain: Some(1.0),
@@ -4706,6 +4789,35 @@ mod tests {
         ));
         assert!(text.contains('!') && text.contains('b'), "{text}");
         assert!(!text.contains('a') && !text.contains('?'), "{text}");
+    }
+
+    /// An event ahead of the clock waits its turn, and the newest event
+    /// that sounded is on the last line.
+    #[test]
+    fn print_lists_the_newest_events_that_have_sounded() {
+        let events = [
+            ("0/1", "1/4"),
+            ("1/4", "1/2"),
+            ("1/2", "3/4"),
+            ("3/4", "1/1"),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(index, (begin, end))| {
+            let mut event = event(index as u64 + 1, begin, end, 9.0 + index as f64 * 0.4);
+            event.value = Some(format!("s:hit{index}"));
+            event
+        })
+        .chain([event(9, "2/1", "3/1", 60.0)])
+        .collect();
+        let state = playing("$: s(\"bd\")._print()", events, 1.0);
+        let area = Rect::new(0, 0, 24, 2);
+        let text = |options| rows(&draw("print", options, &state, area));
+        assert_eq!(
+            text("").lines().map(str::trim_end).collect::<Vec<_>>(),
+            ["0.25    : s:hit1", "0.5     : s:hit2"]
+        );
+        assert!(text("{round: 1, padding: 1}").starts_with("0.3: s:hit1"));
     }
 
     /// The tuning `edoScale` wrote on the notes wins over the widget's

@@ -621,7 +621,7 @@ fn filter_lfos_require_a_cutoff_and_explicit_hertz_depth_overrides_relative_dept
 }
 
 #[test]
-fn drive_requires_an_enabled_ladder_filter() {
+fn drive_requires_a_ladder_lowpass() {
     let plain = render("sawtooth", json!({}));
     assert!(render("sawtooth", json!({"drive": 3, "ftype": "ladder"})) == plain);
     let biquad = render("sawtooth", json!({"cutoff": 600}));
@@ -631,6 +631,40 @@ fn drive_requires_an_enabled_ladder_filter() {
             "sawtooth",
             json!({"cutoff": 600, "ftype": "ladder", "drive": 3})
         ) != render("sawtooth", json!({"cutoff": 600, "ftype": "ladder"}))
+    );
+    // The ladder is a low-pass: hpf and bpf keep one biquad stage.
+    for cutoff in ["hcutoff", "bandf"] {
+        let mut fields = json!({});
+        fields[cutoff] = json!(400);
+        let biquad = render("sawtooth", fields.clone());
+        fields["ftype"] = json!("ladder");
+        fields["drive"] = json!(3);
+        assert!(
+            render("sawtooth", fields) == biquad,
+            "the ladder changed the {cutoff} section"
+        );
+    }
+}
+
+#[test]
+fn a_numeric_ftype_wraps_through_12db_ladder_and_24db() {
+    for (number, model) in [
+        (json!(0), "12db"),
+        (json!(1), "ladder"),
+        (json!(1.5), "ladder"),
+        (json!(2), "24db"),
+        (json!(4), "ladder"),
+        (json!(-1), "24db"),
+    ] {
+        assert!(
+            render("sawtooth", json!({"cutoff": 600, "ftype": number}))
+                == render("sawtooth", json!({"cutoff": 600, "ftype": model})),
+            "ftype({number}) does not render as {model}"
+        );
+    }
+    assert!(
+        render("sawtooth", json!({"cutoff": 600, "ftype": 1}))
+            != render("sawtooth", json!({"cutoff": 600, "ftype": "12db"}))
     );
 }
 
