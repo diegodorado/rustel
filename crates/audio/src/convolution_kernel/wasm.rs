@@ -4,51 +4,35 @@
 //! vector holds two complex bins and uses IEEE-754 multiply/add/xor without
 //! FMA so every operation rounds identically to the scalar oracle.
 
+#[cfg(test)]
 use std::arch::wasm32::{
     f32x4_add, f32x4_mul, i32x4_shuffle, u32x4, v128, v128_load, v128_store, v128_xor,
 };
 
+#[cfg(test)]
 use rustfft::num_complex::Complex;
 
-use super::{ConvolutionKernel, portable_pack_stereo, portable_unpack_stereo};
+use super::{
+    ConvolutionKernel, portable_accumulate_split_all, portable_accumulate_stereo_and_pack,
+    portable_pack_stereo_split, portable_unpack_stereo_split,
+};
 
+#[cfg(test)]
 const COMPLEX_PER_VECTOR: usize = 2;
 
 pub(super) const WASM_SIMD128: ConvolutionKernel = ConvolutionKernel {
+    #[cfg(test)]
     multiply_accumulate: wasm_simd128_multiply_accumulate,
-    multiply_accumulate_4: wasm_simd128_multiply_accumulate_4,
-    unpack_stereo: portable_unpack_stereo,
-    pack_stereo: portable_pack_stereo,
+    accumulate_split_all: portable_accumulate_split_all,
+    accumulate_stereo_and_pack: portable_accumulate_stereo_and_pack,
+    unpack_stereo_split: portable_unpack_stereo_split,
+    pack_stereo_split: portable_pack_stereo_split,
 };
 
 /// # Safety
 ///
 /// The caller must compile with WebAssembly `simd128` enabled.
-unsafe fn wasm_simd128_multiply_accumulate_4(
-    accumulator: &mut [Complex<f32>],
-    spectra: [&[Complex<f32>]; 4],
-    partitions: [&[Complex<f32>]; 4],
-) {
-    let len = accumulator
-        .len()
-        .min(spectra[0].len())
-        .min(spectra[1].len())
-        .min(spectra[2].len())
-        .min(spectra[3].len())
-        .min(partitions[0].len())
-        .min(partitions[1].len())
-        .min(partitions[2].len())
-        .min(partitions[3].len());
-    let acc = &mut accumulator[..len];
-    for k in 0..4 {
-        // SAFETY: target feature verified by caller.
-        unsafe { wasm_simd128_multiply_accumulate(acc, &spectra[k][..len], &partitions[k][..len]) };
-    }
-}
-
-/// # Safety
-///
-/// The caller must compile with WebAssembly `simd128` enabled.
+#[cfg(test)]
 unsafe fn wasm_simd128_multiply_accumulate(
     accumulator: &mut [Complex<f32>],
     spectrum: &[Complex<f32>],

@@ -17,7 +17,10 @@ later version.
 use crate::{CallbackId, PickLookup, Value};
 use std::cell::RefCell;
 use std::fmt;
-use std::sync::{Arc, OnceLock};
+use std::num::NonZeroUsize;
+use std::ops::{Deref, DerefMut};
+use std::ptr::NonNull;
+use std::sync::Arc;
 
 /// When a pattern's JavaScript schedule callback runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -42,7 +45,7 @@ pub struct ScheduleHook {
     pub dominant: bool,
 }
 
-type MergeSlot = (Arc<Keys>, Arc<Keys>, Arc<Keys>);
+type MergeSlot = (ContextKeys, ContextKeys, ContextKeys);
 
 struct MergeCache {
     next: usize,
@@ -74,52 +77,161 @@ pub(crate) fn clear_query_merge_cache() {
     });
 }
 
-static UI_VISUAL_MASK_CACHE: [OnceLock<Arc<Keys>>; 64] = [const { OnceLock::new() }; 64];
-static UI_VISUAL_SINGLE_CACHE: [OnceLock<Arc<Keys>>; 64] = [const { OnceLock::new() }; 64];
-static LANE_ONLY_CACHE: [OnceLock<Arc<Keys>>; 64] = [const { OnceLock::new() }; 64];
-
-fn cached_lane_only_ref(lane: u32) -> Option<&'static Arc<Keys>> {
-    let slot = usize::try_from(lane).ok().filter(|&slot| slot < 64)?;
-    Some(LANE_ONLY_CACHE[slot].get_or_init(|| {
-        Arc::new(Keys {
-            lane: Some(lane),
-            ..Keys::default()
-        })
-    }))
+const fn make_empty_keys() -> Keys {
+    Keys {
+        scale: None,
+        edo_size: None,
+        scale_definition: None,
+        tags: None,
+        log_line: None,
+        ui_theme: None,
+        schedule_hooks: None,
+        live_controls: [0; 4],
+        slider_binding: 0,
+        ui_visuals: 0,
+        lane: None,
+        pick_lookup: None,
+    }
 }
 
-fn cached_ui_visual_mask_ref(mask: u64) -> Option<&'static Arc<Keys>> {
+static LANE_ONLY_KEYS: [Keys; 64] = {
+    let mut arr = [const { make_empty_keys() }; 64];
+    let mut i = 0usize;
+    while i < 64 {
+        arr[i].lane = Some(i as u32);
+        i += 1;
+    }
+    arr
+};
+
+static UI_VISUAL_MASK_KEYS: [Keys; 64] = {
+    let mut arr = [const { make_empty_keys() }; 64];
+    let mut i = 0usize;
+    while i < 64 {
+        arr[i].ui_visuals = i as u64;
+        i += 1;
+    }
+    arr
+};
+
+static UI_VISUAL_SINGLE_KEYS: [Keys; 64] = {
+    let mut arr = [const { make_empty_keys() }; 64];
+    let mut i = 0usize;
+    while i < 64 {
+        arr[i].ui_visuals = 1u64 << i;
+        i += 1;
+    }
+    arr
+};
+
+#[inline(always)]
+fn cached_lane_only(lane: u32) -> Option<&'static Keys> {
+    let slot = usize::try_from(lane).ok().filter(|&slot| slot < 64)?;
+    Some(&LANE_ONLY_KEYS[slot])
+}
+
+#[inline(always)]
+fn cached_ui_visual_mask(mask: u64) -> Option<&'static Keys> {
     if mask == 0 {
         return None;
     }
     if mask < 64 {
-        let cell = &UI_VISUAL_MASK_CACHE[mask as usize];
-        return Some(cell.get_or_init(|| {
-            Arc::new(Keys {
-                ui_visuals: mask,
-                ..Keys::default()
-            })
-        }));
+        return Some(&UI_VISUAL_MASK_KEYS[mask as usize]);
     }
     if mask.is_power_of_two() {
-        let slot = mask.trailing_zeros() as usize;
-        let cell = &UI_VISUAL_SINGLE_CACHE[slot];
-        return Some(cell.get_or_init(|| {
-            Arc::new(Keys {
-                ui_visuals: mask,
-                ..Keys::default()
-            })
-        }));
+        return Some(&UI_VISUAL_SINGLE_KEYS[mask.trailing_zeros() as usize]);
     }
     None
 }
 
-fn cached_ui_visual_mask(mask: u64) -> Option<Arc<Keys>> {
-    cached_ui_visual_mask_ref(mask).map(Arc::clone)
+/// Copyable raw representation of a copy-trivial [`ContextKeys`] handle
+/// (`None` for empty, or an odd-tagged immortal `&'static Keys`).
+pub(crate) type RawTrivialKeys = Option<NonNull<Keys>>;
+
+/// Compact pointer-sized handle for a hap's [`Keys`]:
+/// - `None`: empty (no keys set)
+/// - `Some(ptr | 1)` (odd): immortal `&'static Keys` (zero-atomic clone & drop)
+/// - `Some(even ptr)`: owned `Arc::into_raw(Arc<Keys>)`
+pub(crate) struct ContextKeys(Option<NonNull<Keys>>);
+
+const _: () = {
+    assert!(std::mem::size_of::<ContextKeys>() == std::mem::size_of::<usize>());
+    assert!(std::mem::align_of::<Keys>() >= 2);
+};
+
+// SAFETY: `Keys` is `Send + Sync`; `ContextKeys` holds either `None`, an immortal
+// `&'static Keys`, or an owned `Arc<Keys>` pointer.
+unsafe impl Send for ContextKeys {}
+unsafe impl Sync for ContextKeys {}
+
+impl Default for ContextKeys {
+    #[inline(always)]
+    fn default() -> Self {
+        Self::NONE
+    }
 }
 
-#[derive(Clone, Debug, Default)]
-pub(crate) struct ContextKeys(Option<Arc<Keys>>);
+impl Clone for ContextKeys {
+    #[inline(always)]
+    fn clone(&self) -> Self {
+        if let Some(ptr) = self.0
+            && (ptr.addr().get() & 1) == 0
+        {
+            // SAFETY: non-null even pointer owns a live `Arc<Keys>` for `&self`.
+            unsafe { Arc::increment_strong_count(ptr.as_ptr().cast_const()) };
+        }
+        Self(self.0)
+    }
+}
+
+impl Drop for ContextKeys {
+    #[inline(always)]
+    fn drop(&mut self) {
+        if let Some(ptr) = self.0
+            && (ptr.addr().get() & 1) == 0
+        {
+            // SAFETY: non-null even pointer owns one strong count from `Arc::into_raw`.
+            unsafe { drop(Arc::from_raw(ptr.as_ptr().cast_const())) };
+        }
+    }
+}
+
+impl fmt::Debug for ContextKeys {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("ContextKeys").field(&self.as_ref()).finish()
+    }
+}
+
+/// Panic-safe mutable guard over a uniquely owned `Arc<Keys>` inside [`ContextKeys`].
+pub(crate) struct KeysEditGuard<'a> {
+    slot: &'a mut ContextKeys,
+    arc: Option<Arc<Keys>>,
+}
+
+impl Deref for KeysEditGuard<'_> {
+    type Target = Keys;
+
+    #[inline(always)]
+    fn deref(&self) -> &Keys {
+        self.arc.as_ref().expect("live edit guard")
+    }
+}
+
+impl DerefMut for KeysEditGuard<'_> {
+    #[inline(always)]
+    fn deref_mut(&mut self) -> &mut Keys {
+        Arc::make_mut(self.arc.as_mut().expect("live edit guard"))
+    }
+}
+
+impl Drop for KeysEditGuard<'_> {
+    #[inline(always)]
+    fn drop(&mut self) {
+        if let Some(arc) = self.arc.take() {
+            self.slot.0 = Some(ContextKeys::arc_to_nonnull(arc));
+        }
+    }
+}
 
 impl ContextKeys {
     /// No key: what a hap holds that nothing gave keys to.
@@ -128,6 +240,64 @@ impl ContextKeys {
     #[inline(always)]
     pub(crate) fn is_none(&self) -> bool {
         self.0.is_none()
+    }
+
+    /// Whether cloning and dropping this handle requires zero atomic traffic
+    /// (empty or immortal static entry).
+    #[inline(always)]
+    pub(crate) fn is_copy_trivial(&self) -> bool {
+        self.0.is_none_or(|p| (p.addr().get() & 1) != 0)
+    }
+
+    /// Raw representation for a trivial (`is_copy_trivial`) handle.
+    #[inline(always)]
+    pub(crate) fn raw_trivial(&self) -> RawTrivialKeys {
+        debug_assert!(self.is_copy_trivial());
+        self.0
+    }
+
+    /// Reconstruct a trivial handle from [`Self::raw_trivial`].
+    ///
+    /// # Safety
+    /// `raw` must have been returned by [`Self::raw_trivial`] (either `None` or a
+    /// tagged `&'static Keys`).
+    #[inline(always)]
+    pub(crate) unsafe fn from_raw_trivial(raw: RawTrivialKeys) -> Self {
+        debug_assert!(raw.is_none_or(|p| (p.addr().get() & 1) != 0));
+        Self(raw)
+    }
+
+    /// Zero-branch, zero-atomic clone when [`Self::is_copy_trivial`] is known true.
+    ///
+    /// # Safety
+    /// Caller must have verified `self.is_copy_trivial()`.
+    #[inline(always)]
+    pub(crate) unsafe fn clone_trivial_unchecked(&self) -> Self {
+        debug_assert!(self.is_copy_trivial());
+        Self(self.0)
+    }
+
+    #[inline(always)]
+    fn from_static(keys: &'static Keys) -> Self {
+        const TAG: NonZeroUsize = NonZeroUsize::new(1).unwrap();
+        Self(Some(NonNull::from(keys).map_addr(|a| a | TAG)))
+    }
+
+    #[inline(always)]
+    fn as_ref(&self) -> Option<&Keys> {
+        let ptr = self.0?;
+        if (ptr.addr().get() & 1) != 0 {
+            // SAFETY: odd tagged pointer preserves provenance of an immortal `&'static Keys`.
+            Some(unsafe { &*ptr.as_ptr().map_addr(|a| a & !1) })
+        } else {
+            // SAFETY: non-null even pointer came from `Arc::into_raw` and is live for `&self`.
+            Some(unsafe { ptr.as_ref() })
+        }
+    }
+
+    #[inline(always)]
+    fn raw_ptr_eq(&self, other: &Self) -> bool {
+        self.0 == other.0
     }
 }
 
@@ -241,32 +411,64 @@ fn same_pick_lookup(a: &Option<Arc<PickLookup>>, b: &Option<Arc<PickLookup>>) ->
 }
 
 /// Persistent 16-slot node-level cache mapping shared input keys to visual-tagged keys.
-pub(crate) type UiVisualCache = [std::sync::OnceLock<(Arc<Keys>, Arc<Keys>)>; 16];
+pub(crate) type UiVisualCache = [std::sync::OnceLock<(ContextKeys, ContextKeys)>; 16];
 
 impl ContextKeys {
-    /// `keys`, sharing nothing when no key is set.
+    /// `keys`, sharing nothing when no key is set and reusing immortal static
+    /// entries for single lane or visual-only keys.
     pub(crate) fn of(keys: Keys) -> Self {
-        Self((!keys.is_empty()).then(|| Arc::new(keys)))
+        if keys.is_empty() {
+            return Self::NONE;
+        }
+        if keys.is_lane_only()
+            && let Some(lane) = keys.lane
+            && let Some(cached) = cached_lane_only(lane)
+        {
+            return Self::from_static(cached);
+        }
+        if keys.is_ui_visuals_only()
+            && let Some(cached) = cached_ui_visual_mask(keys.ui_visuals)
+        {
+            return Self::from_static(cached);
+        }
+        Self::from_arc(Arc::new(keys))
     }
 
+    /// Borrow the underlying `Arc<Keys>` when this handle owns a heap-allocated
+    /// `Arc` (returning `None` for empty or already-canonical static entries).
     #[inline]
-    pub(crate) fn as_arc(&self) -> Option<&Arc<Keys>> {
-        self.0.as_ref()
+    pub(crate) fn with_arc<R>(&self, f: impl FnOnce(&Arc<Keys>) -> R) -> Option<R> {
+        let ptr = self.0?;
+        if (ptr.addr().get() & 1) != 0 {
+            return None;
+        }
+        // SAFETY: non-null even pointer owns a live `Arc<Keys>` for `&self`;
+        // `ManuallyDrop` borrows it without altering its strong count.
+        let arc = std::mem::ManuallyDrop::new(unsafe { Arc::from_raw(ptr.as_ptr().cast_const()) });
+        Some(f(&arc))
+    }
+
+    #[inline(always)]
+    fn arc_to_nonnull(keys: Arc<Keys>) -> NonNull<Keys> {
+        let raw = Arc::into_raw(keys).cast_mut();
+        debug_assert!((raw.addr() & 1) == 0);
+        // SAFETY: `Arc::into_raw` always returns a non-null pointer.
+        unsafe { NonNull::new_unchecked(raw) }
     }
 
     #[inline]
     pub(crate) fn from_arc(keys: Arc<Keys>) -> Self {
-        Self(Some(keys))
+        Self(Some(Self::arc_to_nonnull(keys)))
     }
 
     #[inline]
     pub(crate) fn arc_ptr(&self) -> usize {
-        self.0.as_ref().map_or(0, |arc| Arc::as_ptr(arc) as usize)
+        self.0.map_or(0, |p| p.addr().get() & !1)
     }
 
     #[inline]
     pub(crate) fn can_intern(&self) -> bool {
-        self.0.as_deref().is_none_or(|k| {
+        self.as_ref().is_none_or(|k| {
             k.scale_definition.is_none() && k.pick_lookup.is_none() && k.schedule_hooks.is_none()
         })
     }
@@ -280,60 +482,75 @@ impl ContextKeys {
     /// Whether no live binding, visual bit, or lookup shape is carried here.
     #[inline]
     pub(crate) fn has_only_context_keys(&self) -> bool {
-        self.0.as_deref().is_none_or(Keys::has_only_context_keys)
+        self.as_ref().is_none_or(Keys::has_only_context_keys)
     }
 
     #[inline]
     pub(crate) fn get(&self) -> &Keys {
-        self.0.as_deref().unwrap_or(&NO_KEYS)
+        self.as_ref().unwrap_or(&NO_KEYS)
     }
 
-    /// The keys to change, copied first when another hap shares them.
-    pub(crate) fn edit(&mut self) -> &mut Keys {
-        Arc::make_mut(self.0.get_or_insert_with(Default::default))
+    /// The keys to change, copied first when shared or static.
+    pub(crate) fn edit(&mut self) -> KeysEditGuard<'_> {
+        let old = self.0.take();
+        let mut arc = match old {
+            None => Arc::new(Keys::default()),
+            Some(ptr) if (ptr.addr().get() & 1) != 0 => {
+                // SAFETY: odd tagged pointer preserves provenance of an immortal `&'static Keys`.
+                Arc::new(unsafe { &*ptr.as_ptr().map_addr(|a| a & !1) }.clone())
+            }
+            Some(ptr) => {
+                // SAFETY: non-null even pointer transferred ownership of one `Arc<Keys>` count.
+                unsafe { Arc::from_raw(ptr.as_ptr().cast_const()) }
+            }
+        };
+        let _ = Arc::make_mut(&mut arc);
+        KeysEditGuard {
+            slot: self,
+            arc: Some(arc),
+        }
     }
 
-    /// Set the lane id on these keys, reusing the static lane-only cache when
-    /// no other context keys are present.
+    /// Set the lane id on these keys, reusing the immortal static lane-only
+    /// table when no other context keys are present.
     #[inline]
     pub(crate) fn set_lane(&mut self, lane: u32) {
-        match &self.0 {
+        match self.as_ref() {
             None => {
-                if let Some(cached) = cached_lane_only_ref(lane) {
-                    // Share the static lane-only entry so tagging allocates nothing.
-                    self.0 = Some(Arc::clone(cached));
+                if let Some(cached) = cached_lane_only(lane) {
+                    *self = Self::from_static(cached);
                     return;
                 }
             }
-            Some(arc) if arc.lane == Some(lane) => return,
+            Some(cur) if cur.lane == Some(lane) => return,
             Some(_) => {}
         }
         self.edit().lane = Some(lane);
     }
 
-    /// Set visual slot bit `slot` on these keys, using static cached `Arc<Keys>`
-    /// entries when no other context keys are present.
+    /// Set visual slot bit `slot` on these keys, reusing immortal static entries
+    /// when no other context keys are present.
     #[inline]
     pub(crate) fn add_ui_visual_slot(&mut self, slot: u8) {
         if slot >= 64 {
             return;
         }
         let bit = 1_u64 << slot;
-        match &self.0 {
+        match self.as_ref() {
             None => {
                 if let Some(cached) = cached_ui_visual_mask(bit) {
-                    self.0 = Some(cached);
+                    *self = Self::from_static(cached);
                     return;
                 }
             }
-            Some(arc) => {
-                if arc.ui_visuals & bit != 0 {
+            Some(cur) => {
+                if cur.ui_visuals & bit != 0 {
                     return;
                 }
-                if arc.is_ui_visuals_only()
-                    && let Some(cached) = cached_ui_visual_mask(arc.ui_visuals | bit)
+                if cur.is_ui_visuals_only()
+                    && let Some(cached) = cached_ui_visual_mask(cur.ui_visuals | bit)
                 {
-                    self.0 = Some(cached);
+                    *self = Self::from_static(cached);
                     return;
                 }
             }
@@ -342,8 +559,8 @@ impl ContextKeys {
     }
 
     /// Apply `slot` to every hap in `haps`, hoisting mask/slot checks and
-    /// caching `None` and recently seen pinned input `Keys` pointers across
-    /// the slice with zero extra refcount traffic on cache hits.
+    /// reusing immortal static entries with zero refcount traffic when empty or
+    /// visual-only, and caching distinct input keys across the slice.
     #[inline]
     pub(crate) fn add_ui_visual_slot_to_haps<'a>(
         haps: &mut [crate::Hap],
@@ -354,86 +571,81 @@ impl ContextKeys {
             return;
         }
         let bit = 1_u64 << slot;
-        let mut none_cached: Option<&'static Arc<Keys>> = None;
-        let mut local: [Option<(*const Keys, &'a Arc<Keys>)>; 4] = [None; 4];
+        let single_static = Self::from_static(&UI_VISUAL_SINGLE_KEYS[usize::from(slot)]);
+        let mut local: [Option<(NonNull<Keys>, &'a ContextKeys)>; 4] = [None; 4];
         let mut local_next = 0u8;
         for hap in haps {
-            match &mut hap.keys.0 {
-                None => {
-                    let cached = *none_cached.get_or_insert_with(|| {
-                        cached_ui_visual_mask_ref(bit).expect("single visual slot is always cached")
-                    });
-                    hap.keys.0 = Some(Arc::clone(cached));
-                }
-                Some(arc) => {
-                    if arc.ui_visuals & bit != 0 {
-                        continue;
-                    }
-                    let key_ptr = Arc::as_ptr(arc);
-                    let mut hit: Option<&'a Arc<Keys>> = None;
-                    for entry in local.iter().flatten() {
-                        if std::ptr::eq(key_ptr, entry.0) {
-                            hit = Some(entry.1);
-                            break;
-                        }
-                    }
-                    if let Some(out) = hit {
-                        *arc = Arc::clone(out);
-                        continue;
-                    }
-                    if arc.is_ui_visuals_only()
-                        && let Some(cached) = cached_ui_visual_mask_ref(arc.ui_visuals | bit)
-                    {
-                        if let Some(static_in) = cached_ui_visual_mask_ref(arc.ui_visuals)
-                            && std::ptr::eq(key_ptr, Arc::as_ptr(static_in))
-                        {
-                            let idx = usize::from(local_next & 3);
-                            local[idx] = Some((Arc::as_ptr(static_in), cached));
-                            local_next = local_next.wrapping_add(1);
-                        }
-                        *arc = Arc::clone(cached);
-                        continue;
-                    }
-                    if let Some(own) = Arc::get_mut(arc) {
-                        own.ui_visuals |= bit;
-                        continue;
-                    }
-                    let mut once_hit: Option<&'a Arc<Keys>> = None;
-                    for cell in once.iter() {
-                        let Some(pair) = cell.get() else {
-                            break;
-                        };
-                        if std::ptr::eq(key_ptr, Arc::as_ptr(&pair.0)) {
-                            let idx = usize::from(local_next & 3);
-                            local[idx] = Some((Arc::as_ptr(&pair.0), &pair.1));
-                            local_next = local_next.wrapping_add(1);
-                            once_hit = Some(&pair.1);
-                            break;
-                        }
-                    }
-                    if let Some(out) = once_hit {
-                        *arc = Arc::clone(out);
-                        continue;
-                    }
-                    Self::add_ui_visual_slot_slow(arc, bit, once, &mut local, &mut local_next);
+            let Some(raw_in) = hap.keys.0 else {
+                hap.keys = Self(single_static.0);
+                continue;
+            };
+            let cur = hap.keys.as_ref().expect("non-null context keys");
+            if cur.ui_visuals & bit != 0 {
+                continue;
+            }
+            let mut hit: Option<&'a ContextKeys> = None;
+            for entry in local.iter().flatten() {
+                if raw_in == entry.0 {
+                    hit = Some(entry.1);
+                    break;
                 }
             }
+            if let Some(out) = hit {
+                hap.keys = out.clone();
+                continue;
+            }
+            if cur.is_ui_visuals_only()
+                && let Some(cached) = cached_ui_visual_mask(cur.ui_visuals | bit)
+            {
+                hap.keys = Self::from_static(cached);
+                continue;
+            }
+            if (raw_in.addr().get() & 1) == 0 {
+                // SAFETY: non-null even pointer transfers ownership temporarily for unique mutation.
+                let mut arc = unsafe { Arc::from_raw(raw_in.as_ptr().cast_const()) };
+                if let Some(own) = Arc::get_mut(&mut arc) {
+                    own.ui_visuals |= bit;
+                    hap.keys.0 = Some(Self::arc_to_nonnull(arc));
+                    continue;
+                }
+                hap.keys.0 = Some(Self::arc_to_nonnull(arc));
+            }
+            let mut once_hit: Option<&'a ContextKeys> = None;
+            for cell in once.iter() {
+                let Some(pair) = cell.get() else {
+                    break;
+                };
+                if pair.0.0 == Some(raw_in) {
+                    let idx = usize::from(local_next & 3);
+                    local[idx] = Some((raw_in, &pair.1));
+                    local_next = local_next.wrapping_add(1);
+                    once_hit = Some(&pair.1);
+                    break;
+                }
+            }
+            if let Some(out) = once_hit {
+                hap.keys = out.clone();
+                continue;
+            }
+            Self::add_ui_visual_slot_slow(&mut hap.keys, bit, once, &mut local, &mut local_next);
         }
     }
 
     #[inline(never)]
     fn add_ui_visual_slot_slow<'a>(
-        arc: &mut Arc<Keys>,
+        slot_keys: &mut ContextKeys,
         bit: u64,
         once: &'a UiVisualCache,
-        local: &mut [Option<(*const Keys, &'a Arc<Keys>)>; 4],
+        local: &mut [Option<(NonNull<Keys>, &'a ContextKeys)>; 4],
         local_next: &mut u8,
     ) {
+        let cur = slot_keys.as_ref().expect("non-null context keys");
         let mut free_slot = None;
-        let mut matched: Option<&'a Arc<Keys>> = None;
+        let mut matched: Option<&'a ContextKeys> = None;
         for (i, cell) in once.iter().enumerate() {
             if let Some(pair) = cell.get() {
-                if matched.is_none() && Keys::same_values(arc, &pair.0) {
+                if matched.is_none() && pair.0.as_ref().is_some_and(|p0| Keys::same_values(cur, p0))
+                {
                     matched = Some(&pair.1);
                 }
             } else if free_slot.is_none() {
@@ -444,47 +656,53 @@ impl ContextKeys {
             }
         }
         if let Some(found) = matched {
-            let output = Arc::clone(found);
+            let output = found.clone();
             if let Some(idx) = free_slot {
-                let _ = once[idx].set((Arc::clone(arc), Arc::clone(&output)));
-                if let Some(pair) = once[idx].get() {
+                let _ = once[idx].set((slot_keys.clone(), output.clone()));
+                if let Some(pair) = once[idx].get()
+                    && let Some(p0) = pair.0.0
+                {
                     let slot_idx = usize::from(*local_next & 3);
-                    local[slot_idx] = Some((Arc::as_ptr(&pair.0), &pair.1));
+                    local[slot_idx] = Some((p0, &pair.1));
                     *local_next = local_next.wrapping_add(1);
                 }
             }
-            *arc = output;
+            *slot_keys = output;
             return;
         }
-        let input = Arc::clone(arc);
-        let mut next = (**arc).clone();
+        let input = slot_keys.clone();
+        let mut next = cur.clone();
         next.ui_visuals |= bit;
-        let output = Arc::new(next);
+        let output = Self::from_arc(Arc::new(next));
         if let Some(idx) = free_slot {
-            let _ = once[idx].set((input, Arc::clone(&output)));
-            if let Some(pair) = once[idx].get() {
+            let _ = once[idx].set((input, output.clone()));
+            if let Some(pair) = once[idx].get()
+                && let Some(p0) = pair.0.0
+            {
                 let slot_idx = usize::from(*local_next & 3);
-                local[slot_idx] = Some((Arc::as_ptr(&pair.0), &pair.1));
+                local[slot_idx] = Some((p0, &pair.1));
                 *local_next = local_next.wrapping_add(1);
             }
         }
-        *arc = output;
+        *slot_keys = output;
     }
 
     /// Drop the backing allocation when every field is cleared.
     #[inline]
     pub(crate) fn trim(&mut self) {
-        if self.0.as_deref().is_some_and(Keys::is_empty) {
-            self.0 = None;
+        if self.as_ref().is_some_and(Keys::is_empty) {
+            *self = Self::NONE;
         }
     }
 
     /// Whether these and `other` hold the same keys, down to the bits of a
     /// number.
     pub(crate) fn same(&self, other: &Self) -> bool {
-        match (&self.0, &other.0) {
-            (None, None) => true,
-            (Some(a), Some(b)) => Arc::ptr_eq(a, b) || Keys::same_values(a, b),
+        if self.raw_ptr_eq(other) {
+            return true;
+        }
+        match (self.as_ref(), other.as_ref()) {
+            (Some(a), Some(b)) => Keys::same_values(a, b),
             _ => false,
         }
     }
@@ -494,7 +712,7 @@ impl ContextKeys {
     /// `first`.
     #[inline]
     pub(crate) fn merge(first: &Self, second: &Self) -> Self {
-        match (&first.0, &second.0) {
+        match (first.as_ref(), second.as_ref()) {
             (None, None) => Self::NONE,
             (Some(_), None) => first.clone(),
             (None, Some(b)) => {
@@ -528,7 +746,7 @@ impl ContextKeys {
                     && b.is_ui_visuals_only()
                     && let Some(cached) = cached_ui_visual_mask(a.ui_visuals | b.ui_visuals)
                 {
-                    return Self(Some(cached));
+                    return Self::from_static(cached);
                 }
                 if a.is_ui_visuals_only()
                     && b.live_controls == [0; 4]
@@ -544,16 +762,17 @@ impl ContextKeys {
                         .try_with(|cache| {
                             let cache = cache.borrow();
                             cache.slots.iter().flatten().find_map(|(ca, cb, cout)| {
-                                (Arc::ptr_eq(ca, a) && Arc::ptr_eq(cb, b)).then(|| Arc::clone(cout))
+                                (ca.raw_ptr_eq(first) && cb.raw_ptr_eq(second))
+                                    .then(|| cout.clone())
                             })
                         })
                         .ok()
                         .flatten();
                     if let Some(hit) = cached {
-                        return Self(Some(hit));
+                        return hit;
                     }
                 }
-                let out = Arc::new(Keys {
+                let out = Self::of(Keys {
                     scale: a.scale.clone().or_else(|| b.scale.clone()),
                     edo_size: a.edo_size.or(b.edo_size),
                     scale_definition: a
@@ -574,12 +793,12 @@ impl ContextKeys {
                     let _ = MERGE_CACHE.try_with(|cache| {
                         let mut cache = cache.borrow_mut();
                         let slot = cache.next;
-                        cache.slots[slot] = Some((Arc::clone(a), Arc::clone(b), Arc::clone(&out)));
+                        cache.slots[slot] = Some((first.clone(), second.clone(), out.clone()));
                         cache.next = (slot + 1) & 3;
                     });
                     crate::host::mark_merge_cache_dirty();
                 }
-                Self(Some(out))
+                out
             }
         }
     }
@@ -639,7 +858,7 @@ impl ContextKeys {
 
     pub(crate) fn append_schedule_hook(&mut self, hook: ScheduleHook) {
         const MAX_SCHEDULE_HOOKS_PER_HAP: usize = 32;
-        let keys = self.edit();
+        let mut keys = self.edit();
         match &keys.schedule_hooks {
             None => {
                 keys.schedule_hooks = Some(Arc::from([hook]));
@@ -700,6 +919,22 @@ impl Keys {
             && self.lane.is_none()
             && self.ui_theme.is_none()
             && self.schedule_hooks.is_none()
+            && self.pick_lookup.is_none()
+    }
+
+    #[inline]
+    fn is_lane_only(&self) -> bool {
+        self.lane.is_some()
+            && self.scale.is_none()
+            && self.edo_size.is_none()
+            && self.scale_definition.is_none()
+            && self.tags.is_none()
+            && self.log_line.is_none()
+            && self.ui_theme.is_none()
+            && self.schedule_hooks.is_none()
+            && self.live_controls == [0; 4]
+            && self.slider_binding == 0
+            && self.ui_visuals == 0
             && self.pick_lookup.is_none()
     }
 
