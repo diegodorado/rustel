@@ -50,11 +50,7 @@ Write tests only when they guard real, observable behavior or a real
 regression. Reuse existing tests when practical, and do not add tests that
 merely test internal implementation details.
 
-We cannot control what tools contributors use, and we do not care or want to
-know about them. Do not mention bots or automated tooling in PRs, commits, or
-code, and do not submit generated slop or bloatware. Everything here needs to
-stay human, lean, and intentional. Low-effort automated submissions will be
-closed and blocked.
+We don't ban tools. Good engineers use whatever helps them do their best work; what matters here is that you understand what you're doing and stand behind what you submit. Just as you wouldn't credit your compiler or editor in a commit, please keep code, commits, and pull requests in your own voice, with no authorship credits, attribution trailers, or disclaimers about how they were written. Keep changes lean, intentional, and well understood. Bloated or low-effort submissions will be closed without review.
 
 ## Before opening a pull request
 
