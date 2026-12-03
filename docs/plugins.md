@@ -25,6 +25,14 @@ also a Strudel function such as `delay`, or in quotes when it has a space:
 mondo`note [c2 eb2 g2] # vsti "serum 2" # vst ott # vst delay`
 ```
 
+Mondo has no object for the parameters, so a key and a value follow the name
+for each one. A key is a word, and a value is a pattern, as in a Strudel score:
+
+```js
+mondo`s [bd sd] # vst ott depth 0.6 mix [0.2 0.8]`
+mondo`vsti "serum 2" preset "Dark Bass" # note [c2 eb2]`
+```
+
 The default build and the release binaries include plugin support. A build
 with `--no-default-features` has none. The `vst` feature adds the support
 back. See [building](building.md).

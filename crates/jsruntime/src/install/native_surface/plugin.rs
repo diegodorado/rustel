@@ -581,6 +581,42 @@ mod tests {
         }
     }
 
+    /// Mondo has no object to hold parameters, so a key and a value follow
+    /// the name for each one, as `vst ott depth 0.6`: a key is a word, even
+    /// one Strudel has a function for, and a value is a pattern.
+    #[test]
+    fn a_mondo_plugin_takes_its_parameters_as_keys_and_values() {
+        let runtime = runtime();
+        let shown = |source: &str| {
+            runtime
+                .evaluate_score(source, &TranspileOptions::default())
+                .unwrap_or_else(|error| panic!("{source}: {error}"));
+            runtime
+                .query(Slot::Active, 0, Fraction::ZERO, Fraction::ONE)
+                .expect("query")
+                .into_iter()
+                .map(|hap| hap.value.to_string())
+                .collect::<Vec<_>>()
+        };
+        let piped = shown("mondo`s [bd bd] # vst ott depth 0.6 mix [0.2 0.8] delay 0.3`");
+        assert_eq!(piped.len(), 2, "{piped:?}");
+        assert!(
+            piped[0].contains("params:{depth:0.6 mix:0.2 delay:0.3}"),
+            "{piped:?}"
+        );
+        assert!(
+            piped[1].contains("params:{depth:0.6 mix:0.8 delay:0.3}"),
+            "{piped:?}"
+        );
+        let alone = shown(r#"mondo`vsti dexed preset "Dark Bass" # note c3`"#);
+        assert!(alone[0].contains("vsti:{name:dexed"), "{alone:?}");
+        assert!(alone[0].contains("preset:Dark Bass"), "{alone:?}");
+        let error = runtime
+            .evaluate_score("mondo`s bd # vst ott depth`", &TranspileOptions::default())
+            .expect_err("a key with no value");
+        assert!(error.contains("needs a value"), "{error}");
+    }
+
     /// Text in double quotes in a variable turns into a pattern of that
     /// one text, which names the plugin as single quotes do. A pattern of
     /// names that changes cannot, and the call says what works.
