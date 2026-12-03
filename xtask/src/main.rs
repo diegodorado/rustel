@@ -613,6 +613,10 @@ mod tests {
             git(&root, &["config", "user.name", "Release Test"]).unwrap();
             git(&root, &["config", "user.email", "release@example.invalid"]).unwrap();
             git(&root, &["config", "core.autocrlf", "false"]).unwrap();
+            // A contributor who signs tags or commits must not make the
+            // fixture's lightweight tags fail: the fixture signs nothing.
+            git(&root, &["config", "tag.gpgsign", "false"]).unwrap();
+            git(&root, &["config", "commit.gpgsign", "false"]).unwrap();
             git(&root, &["add", "."]).unwrap();
             git(&root, &["commit", "-qm", "Initial release candidate"]).unwrap();
             Self(root)
