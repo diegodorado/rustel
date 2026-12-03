@@ -37,6 +37,9 @@ Comments are most useful when they explain something the code cannot
 communicate on its own: intent, units, invariants, safety requirements, or a
 non-obvious design decision.
 
+Do not leave TODO, FIXME, or XXX comments in merged code.
+Fix the issue now, or open an issue and link its number in a short comment.
+
 In particular:
 
 - Identify units such as samples, frames, channels, seconds, and cycles
