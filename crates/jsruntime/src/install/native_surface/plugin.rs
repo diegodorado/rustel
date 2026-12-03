@@ -120,20 +120,21 @@ fn install_plugin<'js>(
     args: rquickjs::function::Rest<rquickjs::Value<'js>>,
     call: &'static str,
 ) -> NativeResult<'js> {
-    let name = args
-        .0
-        .first()
-        .and_then(rquickjs::Value::as_string)
-        .and_then(|name| name.to_string().ok())
-        .filter(|name| !name.trim().is_empty());
+    // The name is text, or a pattern of one text that never changes: Mondo
+    // passes its arguments as patterns, and so does a double-quoted string.
+    let name = args.0.first().and_then(|name| match name.as_string() {
+        Some(text) => text.to_string().ok(),
+        None => match unwrap_pattern(name)?.0.as_pure()? {
+            Value::Str(text) => Some(text.as_str().to_owned()),
+            _ => None,
+        },
+    });
+    let name = name.filter(|name| !name.trim().is_empty());
     let Some(name) = name else {
-        // Text in double quotes in a variable turns into a pattern before
-        // this code runs, so the message tells the two forms that work.
+        // A pattern of names would choose a plugin per note, but a plugin
+        // is set up once, when the score is built.
         let forms = if !args.0.is_empty() {
-            format!(
-                " Write the name in quotes in the call, as .{call}(\"ott\"), \
-                 or in single quotes in a variable: 'ott', not \"ott\"."
-            )
+            format!(" A pattern of names cannot choose one: write one name, as .{call}(\"ott\").")
         } else {
             String::new()
         };
@@ -556,26 +557,76 @@ mod tests {
         }
     }
 
+    /// A plugin name in Mondo is a bare word or quoted, though the word
+    /// is the name of a Strudel function, as `delay` is.
     #[test]
-    fn a_plugin_name_in_a_variable_of_double_quotes_names_the_fix() {
+    fn a_mondo_plugin_name_may_be_a_bare_word() {
         let runtime = runtime();
-        // Text in double quotes in a variable turns into a pattern, so the
-        // call says the two forms that work.
+        for source in [
+            "mondo `\n$ n [1 6]\n# scale c:dorian\n# vsti surge\n# vst delay\n`",
+            "mondo `\n$ n [1 6]\n# scale c:dorian\n# vsti \"surge\"\n# vst 'delay'\n`",
+        ] {
+            runtime
+                .evaluate_score(source, &TranspileOptions::default())
+                .unwrap_or_else(|error| panic!("{source}: {error}"));
+            let haps = runtime
+                .query(Slot::Active, 0, Fraction::ZERO, Fraction::ONE)
+                .expect("query");
+            assert_eq!(haps.len(), 2, "{source}");
+            for hap in haps {
+                let shown = hap.value.to_string();
+                assert!(shown.contains("vsti:{name:surge"), "{shown}");
+                assert!(shown.contains("vst:[{name:delay"), "{shown}");
+            }
+        }
+    }
+
+    /// Text in double quotes in a variable turns into a pattern of that
+    /// one text, which names the plugin as single quotes do. A pattern of
+    /// names that changes cannot, and the call says what works.
+    #[test]
+    fn a_plugin_name_is_text_or_a_pattern_of_one_text() {
+        let runtime = runtime();
+        for source in [
+            r#"const fx = "ott"; s("bd").vst(fx)"#,
+            r#"const fx = 'ott'; s("bd").vst(fx)"#,
+        ] {
+            assert_eq!(bindings(&runtime, source)[0].1.len(), 1, "{source}");
+        }
         let error = runtime
             .evaluate_score(
-                r#"const fx = "ott"; s("bd").vst(fx)"#,
+                r#"const fx = "<ott comp>"; s("bd").vst(fx)"#,
                 &TranspileOptions::default(),
             )
-            .expect_err("a pattern is no plugin name");
+            .expect_err("a pattern of names is no plugin name");
+        assert!(error.contains("A pattern of names"), "{error}");
         assert!(error.contains(".vst(\"ott\")"), "{error}");
-        assert!(error.contains("'ott', not \"ott\""), "{error}");
-        // Single quotes keep the text, so the same call works.
-        runtime
-            .evaluate_score(
-                r#"const fx = 'ott'; s("bd").vst(fx)"#,
-                &TranspileOptions::default(),
-            )
-            .expect("single quotes keep the text");
+    }
+
+    /// Mondo passes every argument as a pattern, so a plugin name arrives
+    /// as a pattern of one name: it names the plugin as text does, for an
+    /// effect chain and for an instrument, piped or on its own.
+    #[test]
+    fn a_mondo_score_names_its_plugins() {
+        let runtime = runtime();
+        let chain = bindings(&runtime, "mondo`s bd # vst ott # vst comp`");
+        assert_eq!(chain.len(), 1, "{chain:?}");
+        assert_eq!(chain[0].1.len(), 2, "two effects: {chain:?}");
+        let instrument = bindings(&runtime, "mondo`note c3 # vsti dexed`");
+        assert_eq!(instrument.len(), 1, "{instrument:?}");
+        assert_eq!(instrument[0].1.len(), 1, "{instrument:?}");
+        let alone = bindings(&runtime, "mondo`vsti dexed # note c3`");
+        assert_eq!(alone[0].1.len(), 1, "{alone:?}");
+        let quoted = bindings(
+            &runtime,
+            r#"mondo`note [c2 eb2 g2] # vsti "serum 2" # vst ott`"#,
+        );
+        assert_eq!(quoted.len(), 3, "{quoted:?}");
+        assert_eq!(
+            quoted[0].1.len(),
+            2,
+            "an instrument and an effect: {quoted:?}"
+        );
     }
 
     #[test]

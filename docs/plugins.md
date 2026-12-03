@@ -14,7 +14,16 @@ note("c2 eb2 g2").vsti("serum 2").vst("ott", { depth: 0.6 })
 ```
 
 `vst()` and `vsti()` start a line too, with one note for each cycle. The
-plugin name is a text in quotes, not a pattern.
+plugin name is one name, in quotes or in a variable. A pattern of names, such
+as `"<ott comp>"`, cannot choose a plugin for each note: a plugin is set up
+once, when the score is built.
+
+Mondo names a plugin the same way. A name is a bare word, even one that is
+also a Strudel function such as `delay`, or in quotes when it has a space:
+
+```js
+mondo`note [c2 eb2 g2] # vsti "serum 2" # vst ott # vst delay`
+```
 
 The default build and the release binaries include plugin support. A build
 with `--no-default-features` has none. The `vst` feature adds the support

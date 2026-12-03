@@ -24,7 +24,7 @@ const MAX_MONDO_EVAL_DEPTH: usize = 128;
 const MAX_MONDO_RANGE_ITEMS: usize = 1024;
 
 const UNREIFIED: &[&str] = &[
-    "!", "extend", "@", "expand", "square", "angle", "all", "setcpm", "setcps",
+    "!", "extend", "@", "expand", "square", "angle", "all", "setcpm", "setcps", "vst", "vsti",
 ];
 
 pub(super) const REFERENCE_ENTRIES: &[rustel_core::reference::ReferenceEntry] = &[
@@ -401,6 +401,37 @@ fn mondo_lib_lookup<'js>(
             },
         )?
         .into_value(),
+        // A plugin takes its name when the score is built, so `vst` and
+        // `vsti` are called there, not once per note: `s bd # vst ott` is
+        // `(vst ott (s bd))`, the pattern last, and `vsti dexed` starts a
+        // pattern of its own.
+        "vst" | "vsti" => {
+            let call: &'static str = if name == "vst" { "vst" } else { "vsti" };
+            Function::new(
+                ctx.clone(),
+                move |ctx: Ctx<'js>, args: Rest<rquickjs::Value<'js>>| match args.0.as_slice() {
+                    [name] => call_global_variadic(&ctx, call, vec![name.clone()]),
+                    [name, pattern] => {
+                        let pattern =
+                            reify_js(&ctx, pattern.clone())?
+                                .into_object()
+                                .ok_or_else(|| {
+                                    throw_type_error(
+                                        &ctx,
+                                        &format!("mondo: {call} expects a pattern"),
+                                    )
+                                })?;
+                        let method: Function = pattern.get(call)?;
+                        method.call::<_, rquickjs::Value>((This(pattern), name.clone()))
+                    }
+                    _ => Err(throw_type_error(
+                        &ctx,
+                        &format!("mondo: {call} takes the name of one plugin"),
+                    )),
+                },
+            )?
+            .into_value()
+        }
         _ => return Ok(None),
     };
     Ok(Some(value))
@@ -527,8 +558,12 @@ fn eval_expr<'js>(
         MondoExpr::Call { callee, args } => {
             let func = eval_expr(ctx, callee, scope, next)?;
             let mut eval_args = Vec::with_capacity(args.len());
-            for arg in args {
-                eval_args.push(eval_expr(ctx, arg, scope, next)?);
+            for (index, arg) in args.iter().enumerate() {
+                let arg = match plugin_name_word(callee, index, arg, scope)? {
+                    Some(word) => word,
+                    None => eval_expr(ctx, arg, scope, next)?,
+                };
+                eval_args.push(arg);
             }
             eval_call(ctx, func, eval_args)
         }
@@ -581,6 +616,29 @@ fn eval_expr<'js>(
             }
         }
     }
+}
+
+/// A bare word naming a plugin, as `delay` in `vst delay`: it is the name
+/// as text, though Strudel has a function of the same name, unless a local
+/// `let` or `fn` variable holds it.
+fn plugin_name_word<'js>(
+    callee: &MondoExpr,
+    index: usize,
+    arg: &MondoExpr,
+    scope: &rquickjs::Object<'js>,
+) -> rquickjs::Result<Option<rquickjs::Value<'js>>> {
+    let (MondoExpr::Symbol { name: call, .. }, 0, MondoExpr::Symbol { name, loc }) =
+        (callee, index, arg)
+    else {
+        return Ok(None);
+    };
+    if !matches!(call.as_str(), "vst" | "vsti") || scope.contains_key(name.as_str())? {
+        return Ok(None);
+    }
+    let ctx = scope.ctx();
+    let text = rquickjs::String::from_str(ctx.clone(), name)?.into_value();
+    let pattern = reify_js(ctx, text)?;
+    with_span(ctx, pattern, *loc).map(Some)
 }
 
 fn run_mondo<'js>(
