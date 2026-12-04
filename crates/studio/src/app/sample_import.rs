@@ -6,6 +6,7 @@
 //! File > Consolidate samples.
 
 use super::*;
+use rustel_transpiler::Language;
 
 /// The paths in what looks like a drop, or `None` when it is ordinary text.
 ///
@@ -105,15 +106,6 @@ pub(super) fn parse_dropped_paths(text: &str, escapes: bool) -> Option<Vec<PathB
         .iter()
         .all(|path| path.is_absolute() && path.exists())
         .then_some(paths)
-}
-
-/// Whether a dropped file is one of this studio's scores.
-fn is_score_path(path: &std::path::Path) -> bool {
-    path.extension()
-        .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| {
-            extension.eq_ignore_ascii_case(super::super::scenes::SCENE_EXTENSION)
-        })
 }
 
 /// Whether a path names a Standard MIDI File: the one rule for the drop
@@ -364,7 +356,7 @@ impl App {
                 if let Some(parent) = path.parent() {
                     remember(parent.display().to_string(), &mut specs);
                 }
-            } else if is_score_path(path) {
+            } else if Language::of_path(path).is_some() {
                 self.open_dropped_score(path);
                 opened += 1;
             } else if is_midi_path(path) {
@@ -1585,18 +1577,27 @@ mod tests {
             );
         }
 
+        /// A MIDI import is written as Strudel, so it lands as a `.strudel`
+        /// scene whatever language the current scene or Settings names.
         #[test]
-        fn a_midi_drop_in_mini_mode_is_refused() {
-            let directory = tempfile::tempdir().expect("temp dir");
-            let mut app = crate::app::tests::support::app_over(directory.path());
-            app.options.mini = true;
-            let midi = midi_fixture(directory.path(), 480);
-            let before = app.scenes.scores().count();
+        fn a_midi_drop_makes_a_strudel_scene_whatever_the_default_language() {
+            for default in Language::ALL {
+                let directory = tempfile::tempdir().expect("temp dir");
+                let mut app = crate::app::tests::support::app_over(directory.path());
+                app.ui_settings.default_language = default;
+                app.set_scene_language(default);
+                let midi = midi_fixture(directory.path(), 480);
+                let before = app.scenes.scores().count();
 
-            app.accept_drop(std::slice::from_ref(&midi));
+                app.accept_drop(std::slice::from_ref(&midi));
 
-            assert_eq!(app.scenes.scores().count(), before);
-            assert!(app.status.contains("JavaScript mode"), "{}", app.status);
+                assert_eq!(app.scenes.scores().count(), before + 1, "{default:?}");
+                assert_eq!(
+                    app.scenes.current().path.extension(),
+                    Some("strudel".as_ref()),
+                    "{default:?}"
+                );
+            }
         }
     }
 }

@@ -99,6 +99,39 @@ fn sync_and_eval_opens_an_unopened_score() {
     });
 }
 
+/// A save to a score in another language plays it in that language.
+#[test]
+fn sync_and_eval_plays_a_save_in_the_language_of_its_file() {
+    let mut studio = hermetic();
+    let saves = [
+        ("song.mondo", "mondo", "s hh*4 # gain 0.5\n"),
+        ("song.tidal", "tidal", "d1 $ s \"hh*4\" # gain 0.5\n"),
+        ("song.mini", "mini", "hh*4\n"),
+    ];
+    for (name, _, _) in saves {
+        std::fs::write(studio.set_directory().join(name), "").expect("score");
+    }
+    turn_watch_to(&mut studio, 2);
+
+    for (name, language, text) in saves {
+        std::fs::write(studio.set_directory().join(name), text).expect("external save");
+        wait_for(&mut studio, |studio| {
+            studio.is_playing() && studio.score() == text
+        });
+        assert!(
+            studio.studio.errors().is_none(),
+            "{name} played with errors: {:?}",
+            studio.studio.errors()
+        );
+        let header = format!("song · {language}");
+        assert!(
+            studio.rows().iter().any(|row| row.contains(&header)),
+            "the header reads {header:?}:\n{}",
+            studio.rows().join("\n")
+        );
+    }
+}
+
 #[test]
 fn sync_and_eval_switches_to_an_open_tab() {
     let mut studio = hermetic();

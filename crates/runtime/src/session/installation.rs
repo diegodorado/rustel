@@ -574,7 +574,7 @@ mod tests {
             let mut session = quiet_session(PLAYING);
             let generation = session.generation();
             let error = session
-                .reload_at(&two_lanes(BROKEN_LANE), false, 0.25)
+                .reload_at(&two_lanes(BROKEN_LANE), Language::Strudel, 0.25)
                 .expect_err("a lane that throws on the probed cycle refuses the edit");
             assert_refused_and_old_score_plays(&mut session, &error, generation);
         }
@@ -584,14 +584,18 @@ mod tests {
             let mut session = quiet_session(PLAYING);
             let generation = session.generation();
             let error = session
-                .reload_at(BROKEN_LANE, false, 0.25)
+                .reload_at(BROKEN_LANE, Language::Strudel, 0.25)
                 .expect_err("a lane that throws on the probed cycle refuses the edit");
             assert_refused_and_old_score_plays(&mut session, &error, generation);
 
             // Without `$:` no stack contains the throw; the report is the same.
             let mut uncontained = quiet_session(PLAYING);
             let expected = uncontained
-                .reload_at(BROKEN_LANE.trim_start_matches("$: "), false, 0.25)
+                .reload_at(
+                    BROKEN_LANE.trim_start_matches("$: "),
+                    Language::Strudel,
+                    0.25,
+                )
                 .expect_err("an uncontained throw refuses the edit");
             assert_eq!(error.to_string(), expected.to_string());
         }
@@ -603,7 +607,7 @@ mod tests {
             let error = session
                 .reload_at(
                     &format!("$: s(\"bd*2 sd\").fmap(x => x)\n{BROKEN_LANE}"),
-                    false,
+                    Language::Strudel,
                     0.25,
                 )
                 .expect_err("a lane that throws on the probed cycle refuses the edit");
@@ -616,7 +620,7 @@ mod tests {
             let generation = session.generation();
             let source = two_lanes(LATE_BROKEN_LANE);
             session
-                .reload_at(&source, false, 0.25)
+                .reload_at(&source, Language::Strudel, 0.25)
                 .expect("the probed cycle does not throw");
             assert_ne!(session.generation(), generation);
             assert_eq!(session.active_source(), Some(source.as_str()));
@@ -639,7 +643,7 @@ mod tests {
             let mut session = Session::new().expect("session");
             session.set_direct_diagnostic_logging(false);
             session
-                .reload_at(&two_lanes(BROKEN_LANE), false, 0.0)
+                .reload_at(&two_lanes(BROKEN_LANE), Language::Strudel, 0.0)
                 .expect("a first score is not probed under the default hap budget");
             assert_eq!(session.generation(), 1);
             let report = session.play(2.0).expect("play");
@@ -660,7 +664,7 @@ mod tests {
             let mut session = Session::new().expect("session");
             session.set_query_hap_budget(1_000).expect("hap budget");
             let error = session
-                .reload_at(&two_lanes(BROKEN_LANE), false, 0.0)
+                .reload_at(&two_lanes(BROKEN_LANE), Language::Strudel, 0.0)
                 .expect_err("a probed first score refuses a throwing lane");
             let message = error.to_string();
             assert!(
@@ -705,7 +709,7 @@ mod tests {
         session
             .reload_at_cancellable(
                 r#"const kb = await midikeys('keyboard'); kb(0.5).s('sd:4')"#,
-                false,
+                Language::Strudel,
                 0.5,
                 &stopped,
             )
@@ -773,7 +777,7 @@ mod tests {
 
         let stopped = std::sync::atomic::AtomicBool::new(false);
         session
-            .reload_at_cancellable("sd:4", true, 0.5, &stopped)
+            .reload_at_cancellable("sd:4", Language::Mini, 0.5, &stopped)
             .expect("live mini replacement");
         assert_eq!(
             session.generation(),
@@ -861,7 +865,7 @@ mod tests {
         let replacement = session
             .reload_at_cancellable(
                 r#"const kb = await midikeys('keyboard'); kb(0.05).s('sd:4')"#,
-                false,
+                Language::Strudel,
                 0.1,
                 &stopped,
             )
@@ -1015,7 +1019,7 @@ mod tests {
         session
             .reload_at(
                 r#"const kb = await midikeys('keyboard'); kb(0.05).s('sine')"#,
-                false,
+                Language::Strudel,
                 0.5,
             )
             .expect("live replacement");
@@ -1037,11 +1041,11 @@ mod tests {
             let mut session = Session::with_config(SessionConfig::default()).expect("session");
             let stopped = std::sync::atomic::AtomicBool::new(false);
             session
-                .reload_at_cancellable("$: s('bd')", false, 0.0, &stopped)
+                .reload_at_cancellable("$: s('bd')", Language::Strudel, 0.0, &stopped)
                 .expect("initial live score");
 
             session
-                .reload_at_cancellable(definition, false, 0.1, &stopped)
+                .reload_at_cancellable(definition, Language::Strudel, 0.1, &stopped)
                 .expect("definition-only register update");
             assert!(
                 session
@@ -1052,7 +1056,7 @@ mod tests {
             );
 
             session
-                .reload_at_cancellable("$: pure(1).double(2)", false, 0.2, &stopped)
+                .reload_at_cancellable("$: pure(1).double(2)", Language::Strudel, 0.2, &stopped)
                 .expect("registered method in a later update");
             let haps = session
                 .query(Fraction::ZERO, Fraction::ONE)
@@ -1065,7 +1069,7 @@ mod tests {
         session
             .reload_at(
                 "const rg = register; rg('startFrom', (c, p) => p.filterWhen(x => x.gte(c))); pure(7).startFrom(1)",
-                false,
+                Language::Strudel,
                 0.0,
             )
             .expect("aliased registration and method call");
@@ -1123,9 +1127,12 @@ mod tests {
         let mut clocks = [0.1, 0.9].into_iter();
 
         session
-            .reload_with_clock_cancellable("setcps(2); note('d4')", false, &stopped, || {
-                clocks.next().expect("two reload clock samples")
-            })
+            .reload_with_clock_cancellable(
+                "setcps(2); note('d4')",
+                Language::Strudel,
+                &stopped,
+                || clocks.next().expect("two reload clock samples"),
+            )
             .expect("live replacement");
 
         assert!(clocks.next().is_none(), "reload sampled an extra clock");
@@ -1153,9 +1160,12 @@ mod tests {
                 session.start_next_from_zero();
             }
             session
-                .reload_with_clock_cancellable("setcps(1); $: pure('new')", false, &stopped, || {
-                    clocks.next().expect("two reload clock samples")
-                })
+                .reload_with_clock_cancellable(
+                    "setcps(1); $: pure('new')",
+                    Language::Strudel,
+                    &stopped,
+                    || clocks.next().expect("two reload clock samples"),
+                )
                 .expect("live replacement");
             let takeover = session
                 .take_requery_takeover_time()
@@ -1207,7 +1217,12 @@ mod tests {
                 session.start_next_from_zero();
             }
             session
-                .reload_with_clock_cancellable("setcps(1); $: pure('new')", false, &stopped, || 5.3)
+                .reload_with_clock_cancellable(
+                    "setcps(1); $: pure('new')",
+                    Language::Strudel,
+                    &stopped,
+                    || 5.3,
+                )
                 .expect("live replacement");
             // A session with no live output plans nothing, and its commit
             // ends the lead.
@@ -1262,10 +1277,20 @@ mod tests {
         let stopped = AtomicBool::new(false);
         session.start_next_from_zero();
         session
-            .reload_with_clock_cancellable("setcps(1); $: pure('new'", false, &stopped, || 2.0)
+            .reload_with_clock_cancellable(
+                "setcps(1); $: pure('new'",
+                Language::Strudel,
+                &stopped,
+                || 2.0,
+            )
             .expect_err("a broken score is refused");
         session
-            .reload_with_clock_cancellable("setcps(1); $: pure('edit')", false, &stopped, || 2.5)
+            .reload_with_clock_cancellable(
+                "setcps(1); $: pure('edit')",
+                Language::Strudel,
+                &stopped,
+                || 2.5,
+            )
             .expect("an ordinary save installs");
         let (_, cut) = session
             .take_requery_takeover()
@@ -1308,7 +1333,7 @@ mod tests {
                 session
                     .reload_with_clock_cancellable(
                         "setcps(1); $: pure('new')",
-                        false,
+                        Language::Strudel,
                         &stopped,
                         || install_clock,
                     )
@@ -1343,7 +1368,12 @@ mod tests {
         session.set_next_takeover_time(3.0);
         session.start_next_from_zero();
         session
-            .reload_with_clock_cancellable("setcps(1); $: pure('new')", false, &stopped, || 2.9)
+            .reload_with_clock_cancellable(
+                "setcps(1); $: pure('new')",
+                Language::Strudel,
+                &stopped,
+                || 2.9,
+            )
             .expect("launched replacement");
         // A look of the new score sees a plugin chain with latency.
         #[cfg(feature = "vst")]
@@ -1405,7 +1435,7 @@ mod tests {
         // commit directly so the failure occurs after the cut is decided.
         let pattern = rustel_core::pure(rustel_core::Value::F64(1.0)).fmap_js(usize::MAX);
         let failed = session.commit_evaluated_score(
-            EvaluatedScore::MiniFallback(pattern),
+            EvaluatedScore::Native(pattern, Language::Mini),
             "",
             2.9,
             false,
@@ -1446,7 +1476,12 @@ mod tests {
         let stopped = AtomicBool::new(false);
         session.start_next_from_zero();
         session
-            .reload_with_clock_cancellable("setcps(1); $: pure('b')", false, &stopped, || 1.0)
+            .reload_with_clock_cancellable(
+                "setcps(1); $: pure('b')",
+                Language::Strudel,
+                &stopped,
+                || 1.0,
+            )
             .expect("rewinding replacement");
         let (first_takeover, first_cut) = session
             .take_requery_takeover()
@@ -1459,7 +1494,12 @@ mod tests {
 
         // The next reload, an ordinary one, must publish NO cut.
         session
-            .reload_with_clock_cancellable("setcps(1); $: pure('c')", false, &stopped, || 2.0)
+            .reload_with_clock_cancellable(
+                "setcps(1); $: pure('c')",
+                Language::Strudel,
+                &stopped,
+                || 2.0,
+            )
             .expect("ordinary replacement");
         let (_, second_cut) = session
             .take_requery_takeover()
@@ -1483,7 +1523,7 @@ mod tests {
         let mut session = Session::with_config(SessionConfig::default()).expect("session");
         let stopped = std::sync::atomic::AtomicBool::new(false);
         session
-            .reload_at_cancellable("$: s('bd*4')", false, 0.0, &stopped)
+            .reload_at_cancellable("$: s('bd*4')", Language::Strudel, 0.0, &stopped)
             .expect("initial reload");
         assert!(
             !session
@@ -1494,7 +1534,7 @@ mod tests {
         );
 
         session
-            .reload_at_cancellable("// $: s('bd*4')", false, 0.0, &stopped)
+            .reload_at_cancellable("// $: s('bd*4')", Language::Strudel, 0.0, &stopped)
             .expect("a commented-out live reload is accepted, not refused");
         assert!(
             session
@@ -1505,7 +1545,7 @@ mod tests {
         );
 
         session
-            .reload_at_cancellable("$: s('bd*4')", false, 0.0, &stopped)
+            .reload_at_cancellable("$: s('bd*4')", Language::Strudel, 0.0, &stopped)
             .expect("uncommenting resumes");
         assert!(
             !session
@@ -1640,7 +1680,7 @@ mod tests {
                     }
                     "reload" => {
                         session
-                            .reload_at(r#"s("bd*16").gain(0.5)"#, false, now)
+                            .reload_at(r#"s("bd*16").gain(0.5)"#, Language::Strudel, now)
                             .expect("reload");
                     }
                     "invalid_retime" => {
@@ -1697,7 +1737,7 @@ mod tests {
         // The save lands at 11.3. Every queued event is about to be dropped
         // by the consumer, so the new generation must resume at the margin.
         session
-            .reload_at(r#"s("bd*16")"#, false, 11.3)
+            .reload_at(r#"s("bd*16")"#, Language::Strudel, 11.3)
             .expect("reload");
         let Ok(batch) = session.schedule_audio_live_at(
             11.3,
@@ -1742,7 +1782,7 @@ mod tests {
                 panic!("steady schedule failed");
             };
             session
-                .reload_at(r#"s("bd*16")"#, false, 11.5)
+                .reload_at(r#"s("bd*16")"#, Language::Strudel, 11.5)
                 .expect("reload");
             assert_eq!(
                 session.take_requery_takeover_time(),
@@ -1777,7 +1817,7 @@ mod tests {
         assert!((session.cps() - 400.0).abs() < 1e-9);
 
         session
-            .reload_at("setcps(0.6)\n$: s(\"bd*4\")", false, 11.0)
+            .reload_at("setcps(0.6)\n$: s(\"bd*4\")", Language::Strudel, 11.0)
             .expect("reload");
         assert!((session.cps() - 0.6).abs() < 1e-9);
         let Ok(batch) = session.schedule_audio_live_at(
@@ -1854,7 +1894,7 @@ mod tests {
                 "a lead of {lead} s: a cover of {cover} s"
             );
             session
-                .reload_at(r#"s("bd*16")"#, false, 10.0)
+                .reload_at(r#"s("bd*16")"#, Language::Strudel, 10.0)
                 .expect("reload");
             let Ok(batch) = session.schedule_audio_live_at(
                 10.0,
@@ -1896,7 +1936,7 @@ mod tests {
         // Live reload mid-flight: mapping must not move at all.
         session.set_schedule_lead(0.25);
         session
-            .reload_at("note('c5')", false, 11.3)
+            .reload_at("note('c5')", Language::Strudel, 11.3)
             .expect("live reload");
         let origin_after = session.time_at_cycle(rustel_fraction::Fraction::ZERO);
         assert!(
@@ -1926,7 +1966,7 @@ mod tests {
         {
             session.set_plugin_lead_for_test(0.5);
             session
-                .reload_at("note('c5')", false, 11.3)
+                .reload_at("note('c5')", Language::Strudel, 11.3)
                 .expect("live reload");
             assert_eq!(session.take_requery_takeover_time(), Some(11.3 + 0.25));
         }
@@ -1935,7 +1975,7 @@ mod tests {
         // preserved while the origin moves with the new slope.
         let cycle_at_pivot = session.cycle_at_time(12.0);
         session
-            .reload_at("setcps(1); note('c4')", false, 12.0)
+            .reload_at("setcps(1); note('c4')", Language::Strudel, 12.0)
             .expect("tempo reload");
         assert!(
             (session.cycle_at_time(12.0) - cycle_at_pivot).abs() < 1e-9,
@@ -1972,7 +2012,7 @@ mod tests {
         let origin_before = session.time_at_cycle(rustel_fraction::Fraction::ZERO);
         session.set_schedule_lead(0.25);
         session
-            .reload_at("bd hh", true, 11.3)
+            .reload_at("bd hh", Language::Mini, 11.3)
             .expect("mini live reload");
         let origin_after = session.time_at_cycle(rustel_fraction::Fraction::ZERO);
         assert!(
@@ -2023,7 +2063,11 @@ mod tests {
         // un-mutes the first beat. The takeover is one margin later, at 12.15:
         // the hap at 12.0 lands inside the takeover window.
         session
-            .reload_at(r#"setcps(1); n("1 2 3 4").s("piano")"#, false, 11.9)
+            .reload_at(
+                r#"setcps(1); n("1 2 3 4").s("piano")"#,
+                Language::Strudel,
+                11.9,
+            )
             .expect("the un-muting edit");
         assert_eq!(
             session.take_requery_takeover_time(),
@@ -2090,7 +2134,11 @@ mod tests {
         // Every hap gains a control. The hap at 12.0 lands inside the
         // takeover window (11.9, 12.15), where the device has its old copy.
         session
-            .reload_at(r#"setcps(1); n("1 2 3 4").s("piano").gain(1)"#, false, 11.9)
+            .reload_at(
+                r#"setcps(1); n("1 2 3 4").s("piano").gain(1)"#,
+                Language::Strudel,
+                11.9,
+            )
             .expect("the edit that changes every hap");
         let events = session
             .schedule_through(11.9, 11.9 + cover)
@@ -2219,7 +2267,7 @@ mod tests {
         let error = session
             .reload_at(
                 r#"setDefaultJoin("mix"); pure("foo").add("bar")"#,
-                false,
+                Language::Strudel,
                 0.25,
             )
             .expect_err("query-throwing replacement must not install");
@@ -2264,7 +2312,11 @@ mod tests {
         );
 
         session
-            .reload_at("setDefaultJoin('mix'); pure('candidate')", false, 0.25)
+            .reload_at(
+                "setDefaultJoin('mix'); pure('candidate')",
+                Language::Strudel,
+                0.25,
+            )
             .expect("accepted candidate");
         assert_eq!(
             session
@@ -2426,7 +2478,7 @@ mod tests {
             session
                 .evaluate_live_score_cancellable(
                     "[",
-                    true,
+                    Language::Mini,
                     Duration::ZERO,
                     &NEVER_CANCELLED,
                     || 0.0,
@@ -2444,7 +2496,7 @@ mod tests {
             session
                 .evaluate_live_score_cancellable(
                     "sd",
-                    true,
+                    Language::Mini,
                     Duration::ZERO,
                     &NEVER_CANCELLED,
                     || 0.0,
@@ -2456,37 +2508,6 @@ mod tests {
                     rustel_core::rng::RngMode::Legacy,
                     rustel_core::compose::Alignment::Mix,
                     4,
-                )
-            );
-        });
-    }
-
-    #[test]
-    fn mini_fallback_constructs_with_the_adopted_session_settings() {
-        let ambient = rustel_core::settings::RuntimeSettings::default();
-        ambient.with(|| {
-            rustel_core::rng::use_rng(rustel_core::rng::RngMode::Precise);
-            rustel_core::compose::set_default_alignment(rustel_core::compose::Alignment::In);
-            rustel_core::voicings::set_default_voicings("guidetones");
-            let mut session = Session::new().expect("session");
-            session
-                .set_pattern(default_voicing_size_pattern())
-                .expect("install native graph");
-
-            rustel_core::rng::use_rng(rustel_core::rng::RngMode::Legacy);
-            rustel_core::compose::set_default_alignment(rustel_core::compose::Alignment::Mix);
-            rustel_core::voicings::set_default_voicings("lefthand");
-            session
-                .evaluate("bd sd")
-                .expect("mini compatibility fallback");
-
-            assert_eq!(session.last_evaluate_source(), EvaluateSource::MiniRust);
-            assert_eq!(
-                session_core_settings(&session),
-                (
-                    rustel_core::rng::RngMode::Precise,
-                    rustel_core::compose::Alignment::In,
-                    2,
                 )
             );
         });

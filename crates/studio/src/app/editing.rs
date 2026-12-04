@@ -5,6 +5,7 @@
 //! effects are also turned into saves, evaluations and transport stops here.
 
 use super::*;
+use rustel_transpiler::Language;
 
 impl App {
     pub(super) fn sync_editor_keybindings(&mut self) {
@@ -375,9 +376,10 @@ impl App {
         HistoryMoment(self.started.elapsed().as_millis() as u64)
     }
 
-    /// Whether the focused text is mini-notation (`--mini`) and no JavaScript.
-    pub(super) fn holds_mini_notation(&self) -> bool {
-        self.options.mini && self.scenes.current().is_score()
+    /// Whether the focused text is Strudel: JavaScript that the formatter
+    /// and the lane actions can read.
+    pub(super) fn holds_strudel(&self) -> bool {
+        self.scenes.current().language() == Language::Strudel
     }
 
     /// Format the selected line(s), expanded best-effort to their enclosing
@@ -387,8 +389,8 @@ impl App {
     /// caret on its code and the page where it was, and refuses syntax errors
     /// without changing text.
     pub(super) fn format_current_selection(&mut self) {
-        if self.holds_mini_notation() {
-            self.status = "cannot format: the score is mini-notation".into();
+        if !self.holds_strudel() {
+            self.status = "cannot format: the score is not Strudel".into();
             self.dirty_frame = true;
             return;
         }
@@ -433,7 +435,7 @@ impl App {
             return false;
         }
         let scene = self.scenes.current();
-        if scene.is_replay() || self.holds_mini_notation() {
+        if scene.is_replay() || !self.holds_strudel() {
             return false;
         }
         let scene_id = scene.id;
@@ -801,24 +803,35 @@ mod tests {
             assert!(app.nudge_slider_at_caret(-1.0), "nudge from the far edge");
         }
 
-        /// `bd*hh` is also JavaScript, and `bd:sd` reads as a lane.
+        /// A score in another language is not formatted or stacked as
+        /// JavaScript, though its text would be stacked as two lanes were it
+        /// Strudel.
         #[test]
-        fn mini_notation_is_not_formatted_or_stacked() {
+        fn only_strudel_is_formatted_or_stacked() {
             use crate::app::tests::support::plain_app;
 
-            let directory = tempfile::tempdir().expect("temp dir");
-            let initial = "bd:sd*hh\nhh:cp";
-            let (mut app, _scene) = plain_app(directory.path(), "");
-            app.options.mini = true;
-            app.scenes.current_mut().editor = crate::editor::Editor::new(initial).expect("editor");
-            app.ui_settings.format.format_on_save = true;
-            app.dispatch_editor(Command::SelectAll).expect("select all");
-            assert!(!app.smart_action_offers());
-            app.dispatch_bind_action(BindAction::Format, false)
-                .expect("format");
-            assert_eq!(app.status, "cannot format: the score is mini-notation");
-            assert!(!app.format_current_for_save());
-            assert_eq!(app.editor().source(), initial);
+            let initial = "$: s(\"bd\")\n$: s(\"hh\")\n";
+            for language in Language::ALL {
+                let directory = tempfile::tempdir().expect("temp dir");
+                let (mut app, _scene) = plain_app(directory.path(), "");
+                app.scenes
+                    .set_current_language(language)
+                    .expect("a scene in the language");
+                app.scenes.current_mut().editor =
+                    crate::editor::Editor::new(initial).expect("editor");
+                app.dispatch_editor(Command::SelectAll).expect("select all");
+                let strudel = language == Language::Strudel;
+                assert_eq!(app.smart_action_offers(), strudel, "{language:?}");
+                if strudel {
+                    continue;
+                }
+                app.ui_settings.format.format_on_save = true;
+                app.dispatch_bind_action(BindAction::Format, false)
+                    .expect("format");
+                assert_eq!(app.status, "cannot format: the score is not Strudel");
+                assert!(!app.format_current_for_save(), "{language:?}");
+                assert_eq!(app.editor().source(), initial, "{language:?}");
+            }
         }
 
         #[test]

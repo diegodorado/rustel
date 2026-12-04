@@ -3678,6 +3678,7 @@ mod tests {
         let cell = gain..gain + source[gain..].find([' ', ',', '}']).expect("its end");
         let layout = rustel_runtime::ui_events::visual_layout_with_live_numbers(
             &source,
+            Language::Strudel,
             2,
             &[rustel_runtime::ui_events::LiveNumber {
                 literal: cell,

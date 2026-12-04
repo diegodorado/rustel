@@ -6,6 +6,7 @@
 //! terminal thread. The CPAL callback remains independent: this worker merely
 //! fills its bounded event ring through [`LiveFileProducer`].
 
+use rustel_transpiler::Language;
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -1024,7 +1025,7 @@ pub enum Launch {
 #[derive(Clone, Debug)]
 struct PendingLaunch {
     source: String,
-    mini: bool,
+    language: Language,
     /// The line, as a cycle: what the launch is waiting for.
     boundary_cycle: f64,
     /// When that cycle fell under the mapping in force at arm time. An
@@ -3442,7 +3443,7 @@ pub(super) mod tests {
             let over = format!(r#"s("hh*{}")"#, STUDIO_QUERY_HAP_BUDGET + 1);
             let error = engine
                 .session
-                .reload_at(&over, false, 0.0)
+                .reload_at(&over, Language::Strudel, 0.0)
                 .expect_err("a fresh score past the studio hap budget must not start");
             assert!(matches!(&error, RuntimeError::ResourceLimit(_)), "{error}");
             assert!(
@@ -3616,7 +3617,9 @@ pub(super) mod tests {
             Arc::new(rustel_runtime::samples::SampleLibrary::with_loading_sample_for_test("piano"));
         let sample = library.finish_loading_sample_frames_for_test(4_800);
         engine.session.set_sample_library_for_test(library);
-        engine.evaluate(score, false).expect("the score");
+        engine
+            .evaluate(score, Language::Strudel)
+            .expect("the score");
         (engine, sample)
     }
 
@@ -3857,7 +3860,7 @@ pub(super) mod tests {
             .bind_audio_confirmations(device.confirmations())
             .expect("bind output confirmations");
         engine
-            .start_on(device, "silence", false, false)
+            .start_on(device, "silence", Language::Strudel, false)
             .expect("start selected output");
     }
 
@@ -3910,7 +3913,7 @@ pub(super) mod tests {
     ) -> StudioInstall {
         assert!(
             engine
-                .arm_launch(source, false, 0.25, true)
+                .arm_launch(source, Language::Strudel, 0.25, true)
                 .expect("arm")
                 .is_some(),
             "a playing engine arms a quantised launch"
@@ -3980,7 +3983,7 @@ pub(super) mod tests {
         let boundary_time = now + line_from_now;
         engine.pending_launch = Some(PendingLaunch {
             source: source.to_owned(),
-            mini: false,
+            language: Language::Strudel,
             boundary_cycle: engine.session.cycle_at_time(boundary_time),
             boundary_time,
             rewind: true,

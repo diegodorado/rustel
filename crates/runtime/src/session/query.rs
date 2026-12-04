@@ -181,7 +181,7 @@ impl Session {
         Ok(QueryReport {
             begin: fraction_label(begin),
             end: fraction_label(end),
-            source: self.last_source.as_deref().unwrap_or_default().to_owned(),
+            source: self.last_text().unwrap_or_default().to_owned(),
             haps: haps_to_json(&haps),
             // Taken after the query so the report owns the message; a
             // following query starts clean.
@@ -223,7 +223,7 @@ impl Session {
         }
         let elapsed = start.elapsed().as_secs_f64().max(f64::EPSILON);
         Ok(BenchMetrics {
-            source: self.last_source.as_deref().unwrap_or_default().to_owned(),
+            source: self.last_text().unwrap_or_default().to_owned(),
             begin: fraction_label(begin),
             end: fraction_label(end),
             iterations,

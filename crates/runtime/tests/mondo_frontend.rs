@@ -1,6 +1,7 @@
 //! Observable end-to-end tests for the native `mondo`, `mondolang`, and `mondi` frontend.
 
 use rustel_fraction::Fraction;
+use rustel_runtime::Language;
 use rustel_runtime::{Session, SessionConfig};
 
 #[test]
@@ -137,4 +138,42 @@ fn mondo_refuses_invalid_and_oversized_inputs_cleanly() {
 
     let deep = format!("mondo`{}s bd{}`", "(".repeat(80), ")".repeat(80));
     assert!(session.evaluate(&deep).is_err());
+}
+
+#[test]
+fn a_mondo_score_is_one_mondo_program() {
+    let mut session = Session::new().expect("session");
+    let source = "// @by café\n$ s [bd sd] # gain 0.8\n$ s hh*2\n";
+    session
+        .evaluate_as(source, Language::Mondo)
+        .expect("evaluate a mondo score");
+    let haps = session
+        .query(Fraction::ZERO, Fraction::ONE)
+        .expect("query mondo score");
+    let mut sounds: Vec<&str> = haps
+        .iter()
+        .map(|hap| {
+            let controls = hap.value.as_object().expect("controls");
+            let sound = controls.get("s").and_then(|v| v.as_str()).expect("sound");
+            let tokens: Vec<&str> = hap.context.iter().map(|(s, e)| &source[s..e]).collect();
+            assert!(tokens.contains(&sound), "expected {sound} in {tokens:?}");
+            sound
+        })
+        .collect();
+    sounds.sort_unstable();
+    assert_eq!(sounds, ["bd", "hh", "hh", "sd"]);
+
+    let layout =
+        rustel_runtime::ui_events::visual_layout_with_live_numbers(source, Language::Mondo, 1, &[])
+            .expect("visual layout");
+    let marked: Vec<&str> = layout
+        .ui_layout
+        .mini_locations
+        .iter()
+        .map(|&(s, e)| &source[s..e])
+        .collect();
+    assert!(
+        ["bd", "sd", "hh"].iter().all(|leaf| marked.contains(leaf)),
+        "expected editor marks on every sound, got {marked:?}"
+    );
 }

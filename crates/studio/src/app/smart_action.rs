@@ -744,8 +744,7 @@ impl App {
             return true;
         }
         in_slider_call(&code, caret)
-            || (!self.holds_mini_notation()
-                && rustel_runtime::has_lane_stack_action(&source, from..to))
+            || (self.holds_strudel() && rustel_runtime::has_lane_stack_action(&source, from..to))
             || self
                 .last_recorded_sample
                 .as_deref()
@@ -767,10 +766,10 @@ impl App {
             selection.anchor.0.max(selection.head.0),
         );
         let format_options = self.ui_settings.format.options;
-        let lane_actions = if self.holds_mini_notation() {
-            Vec::new()
-        } else {
+        let lane_actions = if self.holds_strudel() {
             rustel_runtime::lane_stack_actions(&source, from..to, &format_options)
+        } else {
+            Vec::new()
         };
         let selected_number = from < to && selected_is_number(&source, from, to);
         let lane_actions_first = from < to && !selected_number && !lane_actions.is_empty();
@@ -1321,7 +1320,7 @@ impl App {
 
     /// One edit of one scene's text, undoable like any other; `None` when
     /// the editor refuses it.
-    fn replace_range_in_scene(
+    pub(super) fn replace_range_in_scene(
         &mut self,
         scene: SceneId,
         range: std::ops::Range<usize>,
@@ -2121,7 +2120,7 @@ mod tests {
                     // `slider(…)` says nothing about the text around it -
                     // `.speed(1eslider(3, 0, 10, 0.1))` has four good numbers in
                     // it and is a syntax error.
-                    let checked = rustel_runtime::lint::lint(&written, false, None);
+                    let checked = rustel_runtime::lint::lint(&written, Language::Strudel, None);
                     assert!(
                         !checked
                             .iter()
@@ -2705,7 +2704,7 @@ mod tests {
         fn every_paste_ctrl_j_offers_parses_and_plays() {
             let directory = tempfile::tempdir().expect("temp dir");
             let syntax = |source: &str| {
-                rustel_runtime::lint::lint(source, false, None)
+                rustel_runtime::lint::lint(source, Language::Strudel, None)
                     .into_iter()
                     .filter(|problem| problem.level == rustel_runtime::lint::Level::Syntax)
                     .collect::<Vec<_>>()

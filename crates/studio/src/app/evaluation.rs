@@ -7,6 +7,7 @@
 //! engine refusals into the short error line shown in the footer.
 
 use super::*;
+use rustel_transpiler::Language;
 
 pub(super) const MAX_EVALUATION_REVISIONS: usize = 16;
 
@@ -298,15 +299,18 @@ impl App {
     /// prebake path, which differ only in what the checker is told the text
     /// is and in what the message says was not taken.
     pub(super) fn refuse_unclean(&mut self, revision: Revision, source: &Arc<str>) -> bool {
-        let id = self.scenes.current().id;
-        self.refuse_unclean_for(id, revision, source)
+        let scene = self.scenes.current();
+        let (id, language) = (scene.id, scene.language());
+        self.refuse_unclean_for(id, revision, source, language)
     }
 
+    /// Whether `source` is refused for `id`, read in `language`.
     pub(super) fn refuse_unclean_for(
         &mut self,
         id: SceneId,
         revision: Revision,
         source: &Arc<str>,
+        language: Language,
     ) -> bool {
         // An import whose failure has rested a few seconds is asked for
         // again. This update is still refused for it; the next one is not,
@@ -316,10 +320,9 @@ impl App {
             return false;
         };
         let prebake = scene.prebake();
-        let mini = self.options.mini && scene.is_score();
         let context = self.lint_context_for(scene);
         let library = self.worker.library();
-        let diagnostics = lint_with(source, mini, library.as_deref(), &context);
+        let diagnostics = lint_with(source, language, library.as_deref(), &context);
         let Some(reason) = rejection_of(source, &diagnostics) else {
             return false;
         };
@@ -438,6 +441,7 @@ impl App {
             return;
         }
         let (id, revision) = (scene.id, scene.editor.revision());
+        let language = scene.language();
         let source: Arc<str> = Arc::from(scene.editor.source());
         let prebake_changed = self.has_unapplied_prebake();
         // What is playing is already this text, byte for byte. An auto
@@ -464,10 +468,11 @@ impl App {
         // its sounds are ready - the skip stands down: that edit is a
         // decision this one must supersede, not land over. A format is asked
         // for too, and never adds an instruction, so it always applies.
+        // Only a Strudel text is compared: the comparison reads JavaScript.
         if !external
             && formatted != Some((id, revision))
             && !prebake_changed
-            && !self.options.mini
+            && language == Language::Strudel
             && !self.launch_arming.is_armed()
             && self.pending_evaluation.is_none()
             && self.inflight.is_empty()
@@ -538,7 +543,21 @@ impl App {
         // There is no pressing through it - a set on stage must never take a
         // score the engine will refuse, and the engine's own refusal is a
         // rollback anyway.
-        if self.refuse_unclean_for(update.scene, update.revision, &update.source) {
+        // A score whose `@lang` names another language is read in that one,
+        // and its file takes the language only once the text is clean in it:
+        // the evaluation that follows reads the language off the file.
+        let declared = (update.write_scene && !update.is_replay)
+            .then(|| self.declared_language(update.scene, &update.source))
+            .flatten();
+        let language = declared.unwrap_or_else(|| {
+            self.scenes
+                .get(update.scene)
+                .map(|scene| scene.language())
+                .unwrap_or_default()
+        });
+        if self.refuse_unclean_for(update.scene, update.revision, &update.source, language)
+            || declared.is_some_and(|language| !self.write_current_in_declared(language))
+        {
             if update.explicit {
                 self.finish_evaluation_feedback(false);
             }
@@ -584,7 +603,7 @@ impl App {
             // the rename must never leave a save in flight to the path the
             // file just left.
             if self.scenes.current().id == scene {
-                self.sync_name_from_title();
+                self.sync_name_from_metadata();
             }
             self.write_scene(scene, Arc::clone(&update.source));
         }
@@ -870,12 +889,17 @@ impl App {
         // move. Their spans follow the text from this revision forward.
         // Not while a snippet is playing under the score: the sliders of
         // the two texts together would put spans where the editor has no
-        // text for them.
+        // text for them. Only a Strudel text is read for sliders: they are
+        // JavaScript calls.
         #[cfg(feature = "hydra")]
         let plain = self.snippet_preview.is_none();
         #[cfg(not(feature = "hydra"))]
         let plain = true;
-        if !self.options.mini && plain {
+        let strudel = self
+            .scenes
+            .get(scene)
+            .is_some_and(|scene| scene.language() == Language::Strudel);
+        if strudel && plain {
             self.live_sliders.insert(
                 scene,
                 LiveSliderSet {
@@ -936,12 +960,17 @@ impl App {
             return;
         };
         let (preview, document) = self.install_mark(&pending);
+        let language = self
+            .scenes
+            .get(pending.scene)
+            .map(|scene| scene.language())
+            .unwrap_or_default();
         let send_result = if preview {
             self.worker.try_evaluate_snippet_preview(
                 pending.request_id,
                 pending.editor_revision.0,
                 Arc::clone(&pending.source),
-                self.options.mini,
+                language,
                 pending.launch,
                 pending.rewind,
                 document,
@@ -951,7 +980,7 @@ impl App {
                 pending.request_id,
                 pending.editor_revision.0,
                 Arc::clone(&pending.source),
-                self.options.mini,
+                language,
                 pending.launch,
                 pending.rewind,
                 document,

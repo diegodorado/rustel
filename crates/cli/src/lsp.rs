@@ -5,6 +5,7 @@
 //! [`rustel_runtime::lint`] checker without starting audio or JavaScript
 //! evaluation.
 
+use rustel_runtime::Language;
 use std::collections::{HashMap, HashSet};
 use std::io::{self, BufRead, Write};
 use std::ops::Range;
@@ -198,7 +199,7 @@ impl LspServer {
                     && (self.documents.contains_key(uri)
                         || self.documents.len() < MAX_OPEN_DOCUMENTS)
                 {
-                    let diagnostics = diagnostics_for(text);
+                    let diagnostics = diagnostics_for(text, language_of(uri));
                     self.documents.insert(uri.to_owned(), text.to_owned());
                     publish_diagnostics(writer, uri, diagnostics)?;
                 }
@@ -209,7 +210,7 @@ impl LspServer {
                     && (self.documents.contains_key(uri)
                         || self.documents.len() < MAX_OPEN_DOCUMENTS)
                 {
-                    let diagnostics = diagnostics_for(text);
+                    let diagnostics = diagnostics_for(text, language_of(uri));
                     self.documents.insert(uri.to_owned(), text.to_owned());
                     publish_diagnostics(writer, uri, diagnostics)?;
                 }
@@ -339,6 +340,9 @@ impl LspServer {
         let Some(doc) = self.documents.get(uri) else {
             return json!([]);
         };
+        if language_of(uri) != Language::Strudel {
+            return json!([]);
+        }
         let options = Self::format_options_for(params);
         let Ok(formatted) = rustel_runtime::format_score(doc, &options) else {
             return json!([]);
@@ -392,6 +396,9 @@ impl LspServer {
         };
         let start = utf16_position_to_offset(doc, start_line as u32, start_char as u32);
         let end = utf16_position_to_offset(doc, end_line as u32, end_char as u32);
+        if language_of(uri) != Language::Strudel {
+            return json!([]);
+        }
         let options = Self::format_options_for(params);
         let Ok(Some(edit)) = rustel_runtime::format_selection(doc, start..end, &options) else {
             return json!([]);
@@ -839,8 +846,14 @@ fn empty_completion_list() -> Value {
     })
 }
 
-fn diagnostics_for(source: &str) -> Vec<Value> {
-    lint::lint(source, false, None)
+/// The language of a document, from the extension of its URI. The formatter
+/// reads only Strudel.
+fn language_of(uri: &str) -> Language {
+    Language::of_path(std::path::Path::new(uri)).unwrap_or_default()
+}
+
+fn diagnostics_for(source: &str, language: Language) -> Vec<Value> {
+    lint::lint(source, language, None)
         .into_iter()
         .map(|diagnostic| {
             let severity = match diagnostic.level {

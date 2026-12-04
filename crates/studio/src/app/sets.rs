@@ -5,6 +5,7 @@
 
 use super::super::set_panel;
 use super::*;
+use rustel_transpiler::Language;
 
 impl App {
     /// ^B: the set panel, docked at the left when the terminal is wide
@@ -1322,15 +1323,13 @@ impl App {
                     .exists()
                     .then(|| std::fs::read_to_string(file).is_ok_and(|text| text == *code)),
             };
-            let mut file = directory.join(format!("{name}.{}", crate::scenes::SCENE_EXTENSION));
+            let mut file = directory.join(format!("{name}.{}", Language::Strudel.extension()));
             let mut suffix = 2;
             let held = loop {
                 match holds(&file) {
                     Some(false) => {
-                        file = directory.join(format!(
-                            "{name} {suffix}.{}",
-                            crate::scenes::SCENE_EXTENSION
-                        ));
+                        file = directory
+                            .join(format!("{name} {suffix}.{}", Language::Strudel.extension()));
                         suffix += 1;
                     }
                     held => break held,
@@ -1403,6 +1402,10 @@ impl App {
                     }
                 },
             };
+            // strudel.cc has no file extensions: each score goes out as Strudel.
+            let code = Language::of_path(&file.path)
+                .unwrap_or_default()
+                .as_strudel(&code);
             patterns.insert(file.name, serde_json::Value::String(code));
         }
         if patterns.is_empty() {
@@ -1561,12 +1564,13 @@ impl App {
         self.save_prefs_soon();
     }
 
-    fn starter_score(&self) -> &'static str {
-        if self.options.mini {
-            DEFAULT_MINI_SCORE
-        } else {
-            DEFAULT_SCORE
-        }
+    pub(super) fn starter_score(&self) -> crate::scenes::Starter<'static> {
+        new_set_starter(self.default_language())
+    }
+
+    /// The language of a new set's first scene: see [`default_language`].
+    pub(super) fn default_language(&self) -> Language {
+        default_language(self.options.lang, &self.ui_settings)
     }
 
     /// A score of the open set could not be written, so its text is only
@@ -1950,7 +1954,7 @@ fn strudel_scores(patterns: Vec<StrudelPattern>) -> Vec<(String, String)> {
         .into_iter()
         .enumerate()
         .map(|(index, pattern)| {
-            let titled = crate::metadata::ScoreMeta::parse(&pattern.code)
+            let titled = crate::metadata::ScoreMeta::parse(&pattern.code, Language::Strudel)
                 .first("title")
                 .and_then(crate::scenes::sanitize_name);
             let keyed = pattern
@@ -2118,13 +2122,7 @@ fn score_count_in(path: &std::path::Path) -> usize {
         .into_iter()
         .flatten()
         .filter_map(Result::ok)
-        .filter(|entry| {
-            entry.path().is_file()
-                && entry
-                    .path()
-                    .extension()
-                    .is_some_and(|extension| extension == super::super::scenes::SCENE_EXTENSION)
-        })
+        .filter(|entry| entry.path().is_file() && Language::of_path(&entry.path()).is_some())
         .count()
 }
 
@@ -3472,27 +3470,53 @@ mod tests {
                 sets_directory: Some(sets.display().to_string()),
                 ..StudioPrefs::default()
             };
-            let made = open_startup_set(None, &prefs, "// starter").expect("a new set");
+            let made = open_startup_set(None, &prefs, "// starter".into()).expect("a new set");
             assert_eq!(made.directory(), sets.join(today()));
             assert_eq!(made.current().editor.source(), "// starter");
             let named = directory.path().join("named");
             std::fs::create_dir_all(&named).expect("named");
             std::fs::write(named.join("x.strudel"), "// x").expect("x");
             prefs.remember_set(&named);
-            let last = open_startup_set(None, &prefs, "// starter").expect("the last set");
+            let last = open_startup_set(None, &prefs, "// starter".into()).expect("the last set");
             assert_eq!(last.directory(), named);
             // Gone from the disk, the last set gives way to the newest recent
             // set still there.
             prefs.remember_set(&directory.path().join("gone"));
-            let recent = open_startup_set(None, &prefs, "// starter").expect("a recent set");
+            let recent = open_startup_set(None, &prefs, "// starter".into()).expect("a recent set");
             assert_eq!(recent.directory(), named);
             // With every remembered set gone: a new one instead.
             prefs.forget_set(&named);
-            let fresh = open_startup_set(None, &prefs, "// starter").expect("a new set");
+            let fresh = open_startup_set(None, &prefs, "// starter".into()).expect("a new set");
             assert_eq!(fresh.directory(), sets.join(format!("{} b", today())));
-            let chosen =
-                open_startup_set(Some(&named), &prefs, "// starter").expect("the path named");
+            let chosen = open_startup_set(Some(&named), &prefs, "// starter".into())
+                .expect("the path named");
             assert_eq!(chosen.directory(), named);
+        }
+
+        /// A new score named on the command line starts as a starter score
+        /// in the language of its extension, as `--lang` would make it, and
+        /// whatever `--lang` and Settings say.
+        #[test]
+        fn a_new_score_named_at_launch_starts_in_its_own_language() {
+            let directory = tempfile::tempdir().expect("temp dir");
+            let prefs = StudioPrefs::default();
+            for language in Language::ALL {
+                for lang in [None, Some(Language::Mini)] {
+                    let path = directory
+                        .path()
+                        .join(format!("beat {lang:?}.{}", language.extension()));
+                    let lang = launch_language(Some(&path), lang);
+                    assert_eq!(lang, Some(language));
+                    let starter = new_set_starter(default_language(lang, &prefs.ui_settings()));
+                    let set = open_startup_set(Some(&path), &prefs, starter).expect("the score");
+                    assert_eq!(set.current().language(), language);
+                    assert_eq!(
+                        set.current().editor.source(),
+                        new_set_starter(language).text,
+                        "{language:?}"
+                    );
+                }
+            }
         }
 
         /// Delete on a tape asks and Enter deletes; Space opens and shuts the

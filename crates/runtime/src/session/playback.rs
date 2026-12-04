@@ -649,6 +649,7 @@ impl Session {
     pub fn render_session(
         &mut self,
         saves: &[(f64, impl AsRef<str>)],
+        language: Language,
         tail_secs: f64,
         until_secs: Option<f64>,
         out_path: &Path,
@@ -658,12 +659,13 @@ impl Session {
             .iter()
             .map(|(at, source)| (*at, source.as_ref()))
             .collect();
-        self.render_session_inner(&saves, tail_secs, until_secs, out_path, mp3)
+        self.render_session_inner(&saves, language, tail_secs, until_secs, out_path, mp3)
     }
 
     fn render_session_inner(
         &mut self,
         saves: &[(f64, &str)],
+        language: Language,
         tail_secs: f64,
         until_secs: Option<f64>,
         out_path: &Path,
@@ -735,7 +737,7 @@ impl Session {
                 SCORE_CPU_BUDGET,
                 &NEVER_CANCELLED,
                 NoPatternPolicy::InstallSilence,
-                first,
+                language,
             ) {
                 Ok(()) => installed_any = true,
                 Err(error) => {
@@ -1581,6 +1583,7 @@ mod tests {
             let report = session
                 .render_session(
                     &saves,
+                    Language::Strudel,
                     0.0,
                     Some(until),
                     &directory.path().join("bounce.wav"),
@@ -2357,7 +2360,14 @@ mod plugin_render_tests {
         {
             let path = directory.path().join("faulted.mp3");
             let report = plugin_session(&faulted)
-                .render_session(&[(0.0, faulted.as_str())], 0.0, Some(2.0), &path, true)
+                .render_session(
+                    &[(0.0, faulted.as_str())],
+                    Language::Strudel,
+                    0.0,
+                    Some(2.0),
+                    &path,
+                    true,
+                )
                 .expect("render");
             assert_eq!(report.voices_refused, refusals);
             assert_eq!(report.plugin_lines, warnings);
@@ -2436,7 +2446,8 @@ mod plugin_render_tests {
         let stopper = stop_after(&session, Box::new(third_line));
         let saves = [(0.0, lane("Full")), (1.0, lane("Half"))];
         let out = directory.path().join("session.wav");
-        let stopped = session.render_session(&saves, 0.0, Some(2.0), &out, false);
+        let stopped =
+            session.render_session(&saves, Language::Strudel, 0.0, Some(2.0), &out, false);
         let stop = stopper.join().expect("the stop");
         assert!(
             matches!(stopped, Err(RuntimeError::Cancelled)),

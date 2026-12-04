@@ -210,7 +210,11 @@ mod tests {
             );
             // A different breakage is news again, exactly once.
             session
-                .reload_at(r#"$: s("bd").filterValues(x => boom(x))"#, false, 1.0)
+                .reload_at(
+                    r#"$: s("bd").filterValues(x => boom(x))"#,
+                    Language::Strudel,
+                    1.0,
+                )
                 .expect("edit");
             session.schedule_through(1.0, 1.5).expect("schedule");
             session.schedule_through(1.5, 2.0).expect("schedule");

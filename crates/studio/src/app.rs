@@ -65,6 +65,7 @@
 //! fixtures stay in this file. `app/harness.rs` drives a real App for the
 //! end-to-end suite.
 
+use rustel_transpiler::Language;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ops::Range;
 use std::path::PathBuf;
@@ -148,7 +149,11 @@ use rustel_runtime::samples::SoundReadiness;
 use rustel_runtime::session_log::{
     SaveStatus, SessionMode, SessionRecorder, default_session_filename,
 };
-use rustel_runtime::ui_events::{UiLayout, UiVisual, source_revision, visual_layout};
+#[cfg(test)]
+use rustel_runtime::ui_events::visual_layout;
+use rustel_runtime::ui_events::{
+    UiLayout, UiVisual, source_revision, visual_layout_with_live_numbers,
+};
 use rustel_runtime::{ProcessMonitor, ProcessStats, RuntimeError, SessionConfig};
 
 mod args;
@@ -275,10 +280,16 @@ use slider::{LiveChip, LiveSliderSet, SliderSpan, SliderTrack, slider_stepped};
 use theme_sheets::THEME_APPLY_SETTLE;
 use transport::{AppErrors, ErrorOwner, LaunchArming};
 
-const DEFAULT_SCORE: &str = r#"// Type normally. Use the Play menu to update or stop.
+const DEFAULT_STRUDEL_SCORE: &str = r#"// Type normally. Use the Play menu to update or stop.
 $: s("[bd <hh oh>]*2").bank("tr909").dec(.4)._pianoroll()
 "#;
 const DEFAULT_MINI_SCORE: &str = "bd hh sd hh";
+const DEFAULT_MONDO_SCORE: &str = "// Type normally. Use the Play menu to update or stop.
+s [bd <hh oh>]*2 # bank tr909 # dec .4
+";
+const DEFAULT_TIDAL_SCORE: &str = r#"-- Type normally. Use the Play menu to update or stop.
+d1 $ s "[bd <hh oh>]*2" # bank "tr909" # dec 0.4
+"#;
 
 /// How long a confirmation stays up.
 ///
@@ -332,7 +343,9 @@ pub struct StudioOptions {
     /// A set folder, or a score to open with its folder as the set. None
     /// opens the set open last time, or makes a new one.
     pub path: Option<PathBuf>,
-    pub mini: bool,
+    /// The language of a new set's first scene, over the one picked in
+    /// Settings: see [`default_language`].
+    pub lang: Option<Language>,
     pub session: SessionConfig,
     /// Built-in theme name, user theme name, or a path to a theme file.
     /// `None` selects the default.
@@ -398,7 +411,7 @@ impl StudioOptions {
     pub fn new(path: impl Into<PathBuf>) -> Self {
         Self {
             path: Some(path.into()),
-            mini: false,
+            lang: None,
             session: SessionConfig::default(),
             theme: None,
             output: None,
@@ -499,6 +512,30 @@ enum Session {
     Crashed { file: Option<PathBuf> },
 }
 
+/// The language a new scene is written in: the one `--lang` named, else
+/// the one picked in Settings.
+fn default_language(lang: Option<Language>, settings: &UiSettings) -> Language {
+    lang.unwrap_or(settings.default_language)
+}
+
+/// The language a launch names: that of a score named on the command line,
+/// as its extension says, as if `--lang` named it; else `--lang`. The file
+/// is in its own language whatever `--lang` says.
+fn launch_language(path: Option<&std::path::Path>, lang: Option<Language>) -> Option<Language> {
+    path.and_then(Language::of_path).or(lang)
+}
+
+/// What a new set's first scene starts as: a starter score in its language.
+fn new_set_starter(language: Language) -> crate::scenes::Starter<'static> {
+    let text = match language {
+        Language::Strudel => DEFAULT_STRUDEL_SCORE,
+        Language::Mini => DEFAULT_MINI_SCORE,
+        Language::Mondo => DEFAULT_MONDO_SCORE,
+        Language::Tidal => DEFAULT_TIDAL_SCORE,
+    };
+    crate::scenes::Starter { text, language }
+}
+
 /// The set a launch opens: the path named on the command line; else the
 /// set open last time, when its folder is still there; else the newest
 /// recent set that is still there; else a new set in the sets folder, so a
@@ -506,7 +543,7 @@ enum Session {
 fn open_startup_set(
     path: Option<&std::path::Path>,
     prefs: &StudioPrefs,
-    starter: &str,
+    starter: crate::scenes::Starter<'_>,
 ) -> Result<SceneSet, SceneError> {
     if let Some(path) = path {
         return SceneSet::open(path, starter);
@@ -566,12 +603,9 @@ fn run_once(mut options: StudioOptions) -> Result<Session, RuntimeError> {
         .session
         .score_websocket_access
         .enable_refused_tracking();
-    let starter = if options.mini {
-        DEFAULT_MINI_SCORE
-    } else {
-        DEFAULT_SCORE
-    };
     let prefs = StudioPrefs::load();
+    options.lang = launch_language(options.path.as_deref(), options.lang);
+    let starter = new_set_starter(default_language(options.lang, &prefs.ui_settings()));
     let scenes =
         open_startup_set(options.path.as_deref(), &prefs, starter).map_err(
             |error| match error {
@@ -1694,7 +1728,7 @@ impl App {
             let scene = scenes.current_mut();
             let source = scene.editor.source();
             let revision = scene.editor.revision();
-            if let Ok(layout) = visual_layout(&source, 0) {
+            if let Ok(layout) = visual_layout_with_live_numbers(&source, scene.language(), 0, &[]) {
                 let hash = layout.ui_layout.source_revision.clone();
                 if let Ok(rows) = virtual_rows_for(&layout.ui_layout, Some, |_| true) {
                     let _ = scene.editor.set_virtual_rows(revision, rows);
@@ -3074,7 +3108,6 @@ mod tests {
             let scenes = SceneSet::open(directory, "first").expect("scenes");
             let options = StudioOptions {
                 path: Some(directory.to_path_buf()),
-                mini: false,
                 session: SessionConfig::default(),
                 theme: None,
                 output: Some("silent".to_owned()),

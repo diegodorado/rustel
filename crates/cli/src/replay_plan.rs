@@ -316,7 +316,7 @@ mod replay_plan_tests {
     #[cfg(feature = "device-audio")]
     #[test]
     fn live_replay_and_export_agree_on_where_the_first_saves_start() {
-        use rustel_runtime::WatchLanguage;
+        use rustel_runtime::Language;
         use std::time::Duration;
 
         let script = tape(vec![
@@ -334,6 +334,7 @@ mod replay_plan_tests {
         bounce
             .render_session(
                 &plan.export_timeline(Some(21.0)),
+                Language::Strudel,
                 crate::REPLAY_EXPORT_TAIL_SECS,
                 Some(21.0),
                 &directory.path().join("bounce.wav"),
@@ -361,7 +362,7 @@ mod replay_plan_tests {
         assert!(startup_error.is_none(), "{startup_error:?}");
         let mut producer = crate::build_live_producer(
             &score,
-            WatchLanguage::JavaScript,
+            Language::Strudel,
             &loaded,
             Duration::from_millis(100),
             Duration::from_millis(20),
@@ -420,7 +421,7 @@ mod replay_plan_tests {
     #[cfg(feature = "device-audio")]
     #[test]
     fn a_deferred_first_install_report_withdraws_the_from_zero_request() {
-        use rustel_runtime::{ReloadEvent, WatchLanguage};
+        use rustel_runtime::{Language, ReloadEvent};
 
         fn stepped(watch: WatchPoll) -> Result<LiveProducerStep, ()> {
             Ok(LiveProducerStep {
@@ -441,7 +442,7 @@ mod replay_plan_tests {
         first_install
             .step(&mut session, |session| {
                 session
-                    .reload_at(r#"note("c3 e3")"#, false, 4.0)
+                    .reload_at(r#"note("c3 e3")"#, Language::Strudel, 4.0)
                     .expect("first reload");
                 stepped(WatchPoll::Unchanged)
             })
@@ -453,7 +454,7 @@ mod replay_plan_tests {
             .step(&mut session, |_| {
                 stepped(WatchPoll::Event(ReloadEvent {
                     path: "replay.strudel".into(),
-                    target: WatchTarget::Score(WatchLanguage::JavaScript),
+                    target: WatchTarget::Score(Language::Strudel),
                     status: ReloadStatus::Installed,
                     generation_before: 1,
                     generation_after: 2,
@@ -465,7 +466,7 @@ mod replay_plan_tests {
 
         // The next reload continues the count.
         session
-            .reload_at(r#"note("g3")"#, false, 8.0)
+            .reload_at(r#"note("g3")"#, Language::Strudel, 8.0)
             .expect("second reload");
         assert_eq!(session.cycle_at_time(8.0), (8.0 - 4.0) * session.cps());
     }

@@ -22,13 +22,6 @@ impl App {
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_else(|| path.display().to_string());
-        if self.options.mini {
-            self.status = "MIDI import needs JavaScript mode; turn mini mode off first".into();
-            self.log
-                .push(LogLevel::Warn, "midi", "import needs JavaScript mode");
-            self.dirty_frame = true;
-            return false;
-        }
         let options = rustel_smf::ImportOptions {
             max_source_bytes: crate::editor::DEFAULT_MAX_DOCUMENT_BYTES,
             ..rustel_smf::ImportOptions::default()
@@ -45,7 +38,7 @@ impl App {
         };
         let bars = imported.report.bars;
         let notes: usize = imported.report.lanes.iter().map(|lane| lane.notes).sum();
-        match self.scenes.create(&imported.source) {
+        match self.scenes.create(&imported.source, Language::Strudel) {
             Ok(id) => {
                 let index = self.scenes.index_of(id).unwrap_or(0);
                 if bars > 1 {

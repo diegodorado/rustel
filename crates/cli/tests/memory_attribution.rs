@@ -26,6 +26,7 @@ later version.
 //! ```
 #![allow(clippy::print_stderr, reason = "the test prints its measurements")]
 
+use rustel_runtime::Language;
 use std::io::Write;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -612,26 +613,40 @@ fn studio_silent_engine_rss_while_playing() {
     let mut worker = silent_worker();
     let spawned = rss_bytes();
     worker
-        .try_evaluate(1, 1, SYNTH.into(), false, Launch::Now, false)
+        .try_evaluate(1, 1, SYNTH.into(), Language::Strudel, Launch::Now, false)
         .expect("queue synth");
     wait_eval(&worker, 1);
     let after_synth = hold(&worker, Duration::from_millis(400));
 
     worker
-        .try_evaluate(2, 2, ROOM_LARGE.into(), false, Launch::Now, false)
+        .try_evaluate(
+            2,
+            2,
+            ROOM_LARGE.into(),
+            Language::Strudel,
+            Launch::Now,
+            false,
+        )
         .expect("queue room");
     wait_eval(&worker, 2);
     let after_room = hold(&worker, Duration::from_millis(800));
 
     worker
-        .try_evaluate(3, 3, DRUMS.into(), false, Launch::Now, false)
+        .try_evaluate(3, 3, DRUMS.into(), Language::Strudel, Launch::Now, false)
         .expect("queue drums");
     wait_eval(&worker, 3);
     let after_drums = hold(&worker, Duration::from_millis(800));
 
     for revision in 4..20 {
         worker
-            .try_evaluate(revision, revision, SYNTH.into(), false, Launch::Now, false)
+            .try_evaluate(
+                revision,
+                revision,
+                SYNTH.into(),
+                Language::Strudel,
+                Launch::Now,
+                false,
+            )
             .expect("queue re-eval");
         wait_eval(&worker, revision);
     }
@@ -803,7 +818,7 @@ fn studio_unique_live_evals_do_not_climb() {
         let id = i + 1;
         let source = format!(r#"note("c").s("sawtooth").gain({})"#, 0.4 + i as f64 * 0.01);
         worker
-            .try_evaluate(id, id, source.into(), false, Launch::Now, false)
+            .try_evaluate(id, id, source.into(), Language::Strudel, Launch::Now, false)
             .expect("queue unique");
         wait_eval(&worker, id);
         if i == 7 || i == 19 {
@@ -837,28 +852,42 @@ fn studio_room_then_dry_does_not_stack_convolvers() {
     let _run = RUN.lock().unwrap_or_else(|poison| poison.into_inner());
     let mut worker = silent_worker();
     worker
-        .try_evaluate(1, 1, SYNTH.into(), false, Launch::Now, false)
+        .try_evaluate(1, 1, SYNTH.into(), Language::Strudel, Launch::Now, false)
         .expect("queue synth");
     let generation = wait_eval(&worker, 1);
     wait_playing(&worker, generation, 0);
     let dry1 = hold(&worker, Duration::from_millis(300));
 
     worker
-        .try_evaluate(2, 2, ROOM_LARGE.into(), false, Launch::Now, false)
+        .try_evaluate(
+            2,
+            2,
+            ROOM_LARGE.into(),
+            Language::Strudel,
+            Launch::Now,
+            false,
+        )
         .expect("queue room");
     let generation = wait_eval(&worker, 2);
     wait_playing(&worker, generation, 1);
     let room1 = hold(&worker, Duration::from_millis(600));
 
     worker
-        .try_evaluate(3, 3, SYNTH.into(), false, Launch::Now, false)
+        .try_evaluate(3, 3, SYNTH.into(), Language::Strudel, Launch::Now, false)
         .expect("queue dry");
     let generation = wait_eval(&worker, 3);
     wait_playing(&worker, generation, 1);
     let dry2 = hold(&worker, Duration::from_millis(300));
 
     worker
-        .try_evaluate(4, 4, ROOM_LARGE.into(), false, Launch::Now, false)
+        .try_evaluate(
+            4,
+            4,
+            ROOM_LARGE.into(),
+            Language::Strudel,
+            Launch::Now,
+            false,
+        )
         .expect("queue room again");
     let generation = wait_eval(&worker, 4);
     wait_playing(&worker, generation, 1);
@@ -894,7 +923,7 @@ fn studio_worker_restart_does_not_leak_threads() {
     for cycle in 0..3 {
         let mut worker = silent_worker();
         worker
-            .try_evaluate(1, 1, SYNTH.into(), false, Launch::Now, false)
+            .try_evaluate(1, 1, SYNTH.into(), Language::Strudel, Launch::Now, false)
             .unwrap_or_else(|error| panic!("cycle {cycle}: {error}"));
         wait_eval(&worker, 1);
         let _ = hold(&worker, Duration::from_millis(150));
@@ -1015,7 +1044,7 @@ fn studio_sample_preview_fills_once() {
     let _run = RUN.lock().unwrap_or_else(|poison| poison.into_inner());
     let mut worker = silent_worker();
     worker
-        .try_evaluate(1, 1, SYNTH.into(), false, Launch::Now, false)
+        .try_evaluate(1, 1, SYNTH.into(), Language::Strudel, Launch::Now, false)
         .expect("start");
     wait_eval(&worker, 1);
     let _ = hold(&worker, Duration::from_millis(300));
@@ -1098,7 +1127,14 @@ fn studio_tape_replay_sequence_plateaus_on_the_second_pass() {
                 label: String,
                 rows: &mut Vec<(String, Option<u64>)>| {
         worker
-            .try_evaluate(*id, *id, source.into(), false, Launch::Now, false)
+            .try_evaluate(
+                *id,
+                *id,
+                source.into(),
+                Language::Strudel,
+                Launch::Now,
+                false,
+            )
             .unwrap_or_else(|error| panic!("{label}: {error}"));
         wait_eval(worker, *id);
         *id += 1;
@@ -1169,7 +1205,7 @@ fn studio_hydra_theme_and_examples_preview_plateaus() {
     )
     .expect("studio worker");
     worker
-        .try_evaluate(1, 1, SYNTH.into(), false, Launch::Now, false)
+        .try_evaluate(1, 1, SYNTH.into(), Language::Strudel, Launch::Now, false)
         .expect("start");
     wait_eval(&worker, 1);
     let _ = hold(&worker, Duration::from_millis(200));

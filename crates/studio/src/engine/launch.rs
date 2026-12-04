@@ -1,4 +1,5 @@
 use super::*;
+use rustel_transpiler::Language;
 
 impl StudioEngine {
     // ---- quantised launch --------------------------------------------
@@ -73,7 +74,7 @@ impl StudioEngine {
     pub fn arm_launch(
         &mut self,
         source: &str,
-        mini: bool,
+        language: Language,
         unit_cycles: f64,
         rewind: bool,
     ) -> Result<Option<LaunchInfo>, RuntimeError> {
@@ -92,7 +93,7 @@ impl StudioEngine {
             return Ok(None);
         }
         let now = self.live.as_ref().expect("checked").device.clock_seconds();
-        self.arm_launch_at(now, source, mini, unit_cycles, rewind)
+        self.arm_launch_at(now, source, language, unit_cycles, rewind)
     }
 
     /// [`Self::arm_launch`] decided at one device time, `now`: every guard,
@@ -104,7 +105,7 @@ impl StudioEngine {
         &mut self,
         now: f64,
         source: &str,
-        mini: bool,
+        language: Language,
         unit_cycles: f64,
         rewind: bool,
     ) -> Result<Option<LaunchInfo>, RuntimeError> {
@@ -191,13 +192,13 @@ impl StudioEngine {
         self.look_up_imports_of(source);
         self.pending_launch = Some(PendingLaunch {
             source: source.to_owned(),
-            mini,
+            language,
             boundary_cycle,
             boundary_time,
             rewind,
             unit_cycles,
             mark: self.next_install.take(),
-            followed: self.new_in_text(source, mini),
+            followed: self.new_in_text(source, language),
             waited: false,
             #[cfg(feature = "vst")]
             prepared: false,
@@ -528,7 +529,7 @@ impl StudioEngine {
             self.line_cut_withdrawn = false;
         }
         self.next_install = pending.mark;
-        let outcome = self.reload_live(&pending.source, pending.mini);
+        let outcome = self.reload_live(&pending.source, pending.language);
         if let Ok(Some(install)) = &outcome {
             self.landing = Some(Landing {
                 boundary_cycle: pending.boundary_cycle,
@@ -622,7 +623,7 @@ mod tests {
         engine.current_score = "s(\"hh\")".to_owned();
         let before = library.pending_loads();
         engine
-            .arm_launch(r#"s("bd").bank("tr909")"#, false, 1.0, true)
+            .arm_launch(r#"s("bd").bank("tr909")"#, Language::Strudel, 1.0, true)
             .expect("arm")
             .expect("armed");
         assert!(
@@ -678,7 +679,7 @@ mod tests {
             // the line: the launch takes the next line.
             engine.session.set_plugin_lead_for_test(0.0);
             engine
-                .arm_launch("s(\"hh\")", false, 1.0, false)
+                .arm_launch("s(\"hh\")", Language::Strudel, 1.0, false)
                 .expect("arm")
                 .expect("armed");
             let line = engine
@@ -710,7 +711,7 @@ mod tests {
         let mut engine = silent_engine_with_pattern(rustel_core::silence());
         engine.session.set_plugin_lead_for_test(0.1);
         engine
-            .arm_launch("s(\"hh\")", false, 1.0, false)
+            .arm_launch("s(\"hh\")", Language::Strudel, 1.0, false)
             .expect("arm")
             .expect("armed");
         let line = engine
@@ -754,7 +755,7 @@ mod tests {
 
         assert!(
             engine
-                .arm_launch("s(\"held\")", false, 0.25, true)
+                .arm_launch("s(\"held\")", Language::Strudel, 0.25, true)
                 .expect("arm")
                 .is_some(),
             "a playing engine arms a quantised launch"
@@ -894,7 +895,7 @@ mod tests {
 
         // The SAME source pressed again inside the window.
         let repeat = engine
-            .arm_launch(source, false, 0.25, true)
+            .arm_launch(source, Language::Strudel, 0.25, true)
             .expect("repeat arm")
             .expect("the in-flight launch answers the repeat");
         assert_eq!(
@@ -958,7 +959,7 @@ mod tests {
         );
 
         let _supersede = engine
-            .arm_launch("s(\"saw\")", false, 0.25, true)
+            .arm_launch("s(\"saw\")", Language::Strudel, 0.25, true)
             .expect("edit arm")
             .expect("an edit arms a launch");
         assert!(
@@ -980,7 +981,7 @@ mod tests {
         let mut engine = silent_engine_with_pattern(rustel_core::silence());
         assert!(
             engine
-                .arm_launch("s(\"tri\")", false, 0.25, false)
+                .arm_launch("s(\"tri\")", Language::Strudel, 0.25, false)
                 .expect("arm")
                 .is_some()
         );
@@ -1043,7 +1044,9 @@ mod tests {
         let rate = device_of(&engine).sample_rate();
         let lead = Arc::new(std::sync::atomic::AtomicU32::new(rate));
         device_of(&engine).set_restart_lead(lead);
-        engine.evaluate("s(\"tri\")", false).expect("a score");
+        engine
+            .evaluate("s(\"tri\")", Language::Strudel)
+            .expect("a score");
         let deadline = Instant::now() + Duration::from_secs(10);
         while device_of(&engine).generation() != engine.generation() {
             assert!(Instant::now() < deadline, "the score never published");
@@ -1080,7 +1083,9 @@ mod tests {
         // names a sound nobody has, and every other evaluation plays.
         let playing = "globalThis.plays = (globalThis.plays ?? 0) + 1\n\
                        s(globalThis.plays === 2 ? \"nosuchsound*4\" : \"tri*8\")";
-        engine.evaluate(playing, false).expect("the playing score");
+        engine
+            .evaluate(playing, Language::Strudel)
+            .expect("the playing score");
         let deadline = Instant::now() + Duration::from_secs(10);
         while device_of(&engine).generation() != engine.generation() {
             assert!(
@@ -1098,7 +1103,7 @@ mod tests {
 
         assert!(
             engine
-                .arm_launch(playing, false, 0.25, true)
+                .arm_launch(playing, Language::Strudel, 0.25, true)
                 .expect("arm")
                 .is_some()
         );
@@ -1186,7 +1191,7 @@ mod tests {
         engine.master.set_load_mode(LoadMode::Async);
         assert!(
             engine
-                .arm_launch("s(\"held\")", false, 0.25, true)
+                .arm_launch("s(\"held\")", Language::Strudel, 0.25, true)
                 .expect("arm")
                 .is_some()
         );
@@ -1194,7 +1199,7 @@ mod tests {
         assert!(device_of(&engine).line_cut_armed(), "armed at fire");
 
         engine
-            .evaluate_guarded("s(\"tri\")", false, || false)
+            .evaluate_guarded("s(\"tri\")", Language::Strudel, || false)
             .expect("the edit");
         assert!(
             !device_of(&engine).line_cut_armed(),
@@ -1218,7 +1223,7 @@ mod tests {
         let install = arm_and_fire_launch(&mut engine, "s(\"tri\")");
         assert!(
             engine
-                .arm_launch("s(\"saw\")", false, 0.25, true)
+                .arm_launch("s(\"saw\")", Language::Strudel, 0.25, true)
                 .expect("arm B")
                 .is_some()
         );
@@ -1230,7 +1235,7 @@ mod tests {
         assert!(engine.landing.is_some(), "A is still in flight");
 
         engine
-            .arm_launch("s(\"tri\")", false, 0.25, true)
+            .arm_launch("s(\"tri\")", Language::Strudel, 0.25, true)
             .expect("A again")
             .expect("answered");
         assert!(engine.pending_launch.is_none(), "nothing armed again");
@@ -1270,7 +1275,7 @@ mod tests {
         );
 
         let repeat = engine
-            .arm_launch(source, false, 0.25, true)
+            .arm_launch(source, Language::Strudel, 0.25, true)
             .expect("repeat arm")
             .expect("the grace answers the repeat");
         assert_eq!(
@@ -1338,7 +1343,7 @@ mod tests {
         let now = clock_now(&engine);
         engine.landing.as_mut().expect("in flight").boundary_time = now - 0.001;
         let answer = engine
-            .arm_launch_at(now - 0.002, source, false, 0.25, true)
+            .arm_launch_at(now - 0.002, source, Language::Strudel, 0.25, true)
             .expect("repeat")
             .expect("answered before the line, as the guard saw it");
         assert!(answer.seconds_left > 0.0);
@@ -1359,7 +1364,13 @@ mod tests {
         recent.landed_at = now - grace - 0.001;
         let landed_at = recent.landed_at;
         let answer = engine
-            .arm_launch_at(landed_at + grace - 1e-6, source, false, 0.25, true)
+            .arm_launch_at(
+                landed_at + grace - 1e-6,
+                source,
+                Language::Strudel,
+                0.25,
+                true,
+            )
             .expect("repeat")
             .expect("answered inside the grace, as the guard saw it");
         assert_eq!(answer.seconds_left, 0.0);
@@ -1378,7 +1389,7 @@ mod tests {
         run_clock_past(&engine, 0.05);
         hold_clock(&engine, true);
         let info = engine
-            .arm_launch("s(\"tri\")", false, 1.0, true)
+            .arm_launch("s(\"tri\")", Language::Strudel, 1.0, true)
             .expect("arm")
             .expect("armed");
         let now = clock_now(&engine);
@@ -1464,7 +1475,7 @@ mod tests {
         // A double landing just after the line: answered, nothing armed.
         recent.landed_at = now - 0.05;
         engine
-            .arm_launch_at(now, source, false, 0.25, true)
+            .arm_launch_at(now, source, Language::Strudel, 0.25, true)
             .expect("repeat")
             .expect("answered");
         assert!(engine.pending_launch.is_none(), "a double is not a restart");
@@ -1480,7 +1491,7 @@ mod tests {
         // beat, before the next line's head-room): a fresh rewind on it.
         engine.recent_rewind.as_mut().expect("still held").landed_at = now - 0.3;
         let next = engine
-            .arm_launch_at(now, source, false, 0.25, true)
+            .arm_launch_at(now, source, Language::Strudel, 0.25, true)
             .expect("restart arm")
             .expect("armed for the next beat");
         assert!(
@@ -1515,7 +1526,13 @@ mod tests {
         });
         let line = next_line(&engine);
         engine
-            .arm_launch_at(line - headroom - 0.001, "s(\"saw\")", false, 0.25, false)
+            .arm_launch_at(
+                line - headroom - 0.001,
+                "s(\"saw\")",
+                Language::Strudel,
+                0.25,
+                false,
+            )
             .expect("arm")
             .expect("armed");
         let pending = engine.pending_launch.as_ref().expect("armed");
@@ -1533,7 +1550,7 @@ mod tests {
         settle_rewind_into_grace(&mut engine, "s(\"tri\")");
 
         let edit = engine
-            .arm_launch("s(\"saw\")", false, 0.25, true)
+            .arm_launch("s(\"saw\")", Language::Strudel, 0.25, true)
             .expect("edit arm")
             .expect("a different score is not answered by the grace");
         assert!(edit.seconds_left > 0.0, "a fresh line is waited for");
@@ -1561,7 +1578,7 @@ mod tests {
         // line, and the same tick's settle cannot touch a landing whose
         // line is still ahead: that is the natural dangling state.
         let armed = engine
-            .arm_launch(source, false, 0.25, true)
+            .arm_launch(source, Language::Strudel, 0.25, true)
             .expect("arm")
             .expect("a playing engine arms a quantised launch");
         let boundary_cycle = armed.boundary_cycle;
@@ -1612,7 +1629,7 @@ mod tests {
 
         // Press 2 lands in the sliver.
         let repeat = engine
-            .arm_launch(source, false, 0.25, true)
+            .arm_launch(source, Language::Strudel, 0.25, true)
             .expect("repeat arm")
             .expect("the settled memory answers the repeat");
         assert_eq!(

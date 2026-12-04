@@ -143,6 +143,14 @@ control:
 rustel studio song.strudel --remote-control --auth-token check-token
 ```
 
+If another Studio may be running, as from another worktree, pass
+`--remote-control=127.0.0.1:<port>` and connect to that port instead.
+
+Studio needs a terminal to draw in. A script can start it in a pseudo-terminal
+instead of a window, but it must keep reading what Studio writes there.
+Otherwise the terminal's buffer fills, Studio waits for it to drain, and
+commands get no reply.
+
 Connect to `127.0.0.1:9247` with any TCP client, in any language. Send one
 command per line: `auth <token>` once, then `key <chord>` or `screen`. Each
 reply is one line: `ok`, `err <message>`, or `screen <json>` with the screen
@@ -348,6 +356,24 @@ Add a focused `.strudel` file under
   @origin regressions
   @duration 4
 */
+```
+
+A score written in Mondo is a `.mondo` file. Mondo has no `/* */` comments,
+so it writes the same fields as `//` lines:
+
+```text
+// @by your name or handle
+// @origin regressions
+// @duration 4
+```
+
+A score written in Tidal is a `.tidal` file. Tidal comments start with `--`,
+so it writes the same fields as `--` lines:
+
+```text
+-- @by your name or handle
+-- @origin regressions
+-- @duration 4
 ```
 
 Run the release suite. It reports the missing golden and writes the complete

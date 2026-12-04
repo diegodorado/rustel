@@ -37,7 +37,8 @@ def header(source):
 def main():
     by_origin = defaultdict(set)
     counts = defaultdict(int)
-    for path in sorted(SCORES.rglob("*.strudel")):
+    scores = [*SCORES.rglob("*.strudel"), *SCORES.rglob("*.mondo")]
+    for path in sorted(scores):
         head = header(path.read_text(encoding="utf-8", errors="replace"))
         origin = re.search(r"@origin\s+(.+)", head)
         author = re.search(r"@by\s+(.+)", head)

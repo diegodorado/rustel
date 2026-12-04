@@ -10,11 +10,13 @@
 //! and the JavaScript route owns it, with every error.
 
 mod lane;
+mod language;
 mod program;
 mod reader;
 mod string;
 
 pub use lane::{LaneBodySource, LaneStatement, ReadLane, ReadLanes};
+pub use language::Language;
 pub use program::{
     At, BinaryOp, FuncAt, Held, PropRow, Row, ScoreExpr, ScoreFunction, ScoreParams, ScoreProgram,
     ScoreProperty, ScoreStatement, ScoreStr, Written,

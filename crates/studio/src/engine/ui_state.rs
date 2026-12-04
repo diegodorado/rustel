@@ -15,6 +15,7 @@ use rustel_runtime::ui_events::{
     UiTraceBatchRequest, correlate_submitted_traces, dispatch_trace_batches, ingest_pending_traces,
     prune_pending_traces, source_revision, visual_layout_with_live_numbers,
 };
+use rustel_transpiler::Language;
 
 use super::{
     AUDITION_VISUALS, PendingDiagnostics, StudioDiagnostic, StudioUpdate, StudioUpdateSendResult,
@@ -50,13 +51,14 @@ impl LayoutDelivery {
     pub(super) fn observe(
         &mut self,
         source: &str,
+        language: Language,
         generation: u64,
         live_numbers: impl FnOnce() -> Arc<[LiveNumber]>,
     ) -> Result<bool, UiLayoutValidationError> {
         if self.observed_generation == Some(generation) {
             return Ok(false);
         }
-        let parsed = visual_layout_with_live_numbers(source, generation, &live_numbers());
+        let parsed = visual_layout_with_live_numbers(source, language, generation, &live_numbers());
         self.observed_generation = Some(generation);
         self.delivered_generation = None;
         self.source_revision = None;
@@ -413,7 +415,7 @@ impl StudioUiState {
         // before its data, as upstream's is. The previous generation pays
         // the cost: the display holds one layout, so its onsets and clock
         // are not shown for the rest of the swap.
-        if let Some(source) = session.active_source() {
+        if let Some((source, language)) = session.active_score() {
             // The evaluated generation's source and cps, kept from the
             // moment it is evaluated: the previews drawn from it ahead of
             // the cutover carry them, as the traces do once the device has
@@ -425,8 +427,9 @@ impl StudioUiState {
             // new generation asks for its live numbers.
             match self
                 .layout
-                .observe(source, session_generation, || session.live_numbers(source))
-            {
+                .observe(source, language, session_generation, || {
+                    session.live_numbers(source)
+                }) {
                 Ok(true) => self.layout.sync_slider_values(session),
                 Ok(false) => {}
                 Err(error) => queue_diagnostic(
@@ -641,7 +644,7 @@ mod tests {
         let source = "note(\"c4\").scope()";
         assert!(
             delivery
-                .observe(source, 7, || Arc::from([]))
+                .observe(source, Default::default(), 7, || Arc::from([]))
                 .expect("layout")
         );
         assert!(!delivery.ready_for(7));
@@ -664,7 +667,9 @@ mod tests {
         let mut delivery = LayoutDelivery::default();
         assert!(
             delivery
-                .observe("note(60)._pianoroll()", 1, || Arc::from([]))
+                .observe("note(60)._pianoroll()", Default::default(), 1, || {
+                    Arc::from([])
+                })
                 .expect("initial layout")
         );
         assert!(delivery.try_deliver(&mut accepted));
@@ -675,7 +680,11 @@ mod tests {
         )
         .collect::<Vec<_>>()
         .join(";\n");
-        assert!(delivery.observe(&invalid, 2, || Arc::from([])).is_err());
+        assert!(
+            delivery
+                .observe(&invalid, Default::default(), 2, || Arc::from([]))
+                .is_err()
+        );
         let reset = delivery.pending.as_ref().expect("empty reset layout");
         assert_eq!(reset.ui_layout.generation, 2);
         assert_eq!(reset.ui_layout.source_revision, source_revision(&invalid));

@@ -10,10 +10,11 @@ rustel studio set/
 ```
 
 With no path, Studio opens the last set. On first use, it creates a set. A new
-path that ends in `.strudel` opens a starter score. Update writes the file and
-plays it. Any other new path, such as `rustel studio set1`, creates a set folder
-with a starter scene. File > Open set does the same with a path you type. The
-parent folder must exist.
+path that ends in `.strudel`, `.mondo`, `.tidal` or `.mini` opens a starter
+score in that language, as `--lang` would. Update writes the file and plays it. Any other new
+path, such as `rustel studio set1`, creates a set folder with a starter scene.
+File > Open set does the same with a path you type. The parent folder must
+exist.
 
 A path given to File > Open set can be a Strudel pattern export: a `.json`
 object that holds one pattern of code per entry. Such a file is not a set on
@@ -141,7 +142,9 @@ Shift+End.
 
 ## Scenes
 
-A scene is a `.strudel` score file. A set can have up to 16 open scenes.
+A scene is a score file: `.strudel` for Strudel, `.mondo` or `.tidal` for a
+score written in [Mondo or Tidal](compatibility.md), or `.mini` for one
+mini-notation pattern. A set can have up to 16 open scenes.
 Selecting a scene changes the editor; it does not start playback. Update the
 selected scene to play it. The scene strip marks the playing scene with `▶`
 and unsaved edits with `●`.
@@ -161,9 +164,20 @@ the tab and saves its edits. It does not delete the file. If Studio cannot save 
 the tab stays open. Closing a scene also forgets its pad assignment and rewind
 setting.
 
+The Language rows of the Scene menu, Strudel, Mondo, Tidal and Mini, choose the
+language of the current scene, and the current one wears a tick. They rename
+its file to `.strudel`, `.mondo`, `.tidal` or `.mini` and keep the text. The
+header shows the language after the scene name, as `first · strudel`. The
+**default language** row in Settings > General > Editor picks the language of
+a new set's first scene, which starts with a starter score in that language; it
+starts at Strudel. `rustel studio --lang mini` (or `strudel`, `mondo`, `tidal`)
+uses that language for this run instead. A new scene, with Scene > New scene,
+is written in the language of the current one. A Mondo or Tidal score cannot
+load [plugins](plugins.md) yet.
+
 Update saves the scene and plays it. Scene > Save saves the scene and keeps
-what plays. It renames the file to the score's `@title` first, as an update
-does. Save has no default shortcut. You can assign one in Settings >
+what plays. It renames the file to the score's `@title` and `@lang` first, as
+an update does. Save has no default shortcut. You can assign one in Settings >
 Keybinds. In Vim mode, `:w` saves, and `:wq` or `:x` saves and closes the tab.
 
 To launch a scene from a MIDI pad, select it, press Ctrl+L, and press the pad.
@@ -205,8 +219,8 @@ folds a section. Esc returns to the editor. Use `+` and `-` to change the
 panel size.
 
 The panel's foot shows the selected row's details under its own rule: the
-name, its strip number and open state, the `@` fields its leading comments
-carry, and when it was last saved. The block follows the selection with no
+name, its language, its strip number and open state, the `@` fields its
+leading comments carry, and when it was last saved. The block follows the selection with no
 key of its own. A tape's row shows its recording time, and the sessions fold
 its count. The hint rows at the panel's bottom name the open, strip and
 filter keys.
@@ -229,8 +243,7 @@ list, or the one before it at the end; with no other score, a new empty score.
 Studio does not delete the active session tape. Keep a separate backup of sets
 you want to preserve.
 
-The list marks a score with `○` when it holds nothing but whitespace, and its
-details block says empty.
+A score's details block says empty when it holds nothing but whitespace.
 
 ### Prebakes
 
@@ -417,10 +430,10 @@ in Settings ▸ Live coding. Off is the default.
 `sync` watches the score in the active tab. It puts the file's text in the
 editor and leaves the playing score alone.
 
-`sync & eval` watches every `.strudel` file in the set folder and every open
-score. When a file is saved, Studio opens its tab, or selects it if it is
-already open, and evaluates the text as an update would. It plays even when the
-set is stopped.
+`sync & eval` watches every score file in the set folder, in any language, and
+every open score. When a file is saved, Studio opens its tab, or selects it if
+it is already open, and evaluates the text as an update would. It plays even
+when the set is stopped.
 
 Studio checks each watched file's size and modification time ten times a second
 and reads it after a change stays put for one check. A save made by Studio
@@ -446,6 +459,22 @@ The characters a name may not hold turn into dashes, and both ends are
 trimmed. A name another score or file already holds is not taken. The ribbon
 says so, and the file keeps its name. A score with no @title is left
 alone.
+
+A @lang field of `strudel`, `mondo` or `tidal` names the score's language the
+same way. The update reads the text in that language, and once the text is
+clean in it the file takes its extension. Tidal writes its fields as `--`
+lines:
+
+```text
+-- @lang tidal
+d1 $ s "bd sd"
+```
+
+Mini-notation has no comments to hold the field, so `@lang mini` is ignored.
+Scene > Language > Mini writes a scene in mini-notation. With the setting on, a
+Scene menu language rewrites the score's @lang field to match, in the
+language's own comment. Mini removes the line, as does a language that cannot
+read the comment it sits in.
 
 ### Stopping
 
@@ -540,6 +569,11 @@ Two shortcuts open the reference panel for the caret position:
 - **Ctrl+D** opens the documentation of the function at the caret. Inside an
   argument, this is the function that takes the argument. Inside a string, it
   lists the names that fit, as Ctrl+F does.
+
+A Mondo, Tidal or mini-notation score has no call brackets, and Ctrl+F reads
+its arguments the way the language writes them: `s b` in Mondo, `s "b"` in
+Tidal, or any word of a mini-notation score lists sounds. A chosen function
+goes in as its name, as in `# fast`.
 
 **Ctrl+Space** does the same as Ctrl+F in a terminal that sends it. macOS
 keeps Ctrl+Space for input sources by default. The menus and Settings show
