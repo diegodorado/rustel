@@ -250,6 +250,24 @@ pub struct FlatBarSpan {
     pub atom_end: u32,
 }
 
+/// One pre-cut cycle-relative step inside a cycle-indexed cut table.
+#[derive(Clone, Copy)]
+pub struct CutFlatStep {
+    pub pbn: u16,
+    pub pen: u16,
+    pub pbd: std::num::NonZeroU16,
+    pub ped: std::num::NonZeroU16,
+    /// Period-relative whole begin numerator (add `shift * wbd` for absolute).
+    pub wbn: i32,
+    /// Period-relative whole end numerator (add `shift * wed` for absolute).
+    pub wen: i32,
+    pub wbd: std::num::NonZeroU16,
+    pub wed: std::num::NonZeroU16,
+    pub value: u16,
+    pub is_cut: bool,
+    pub loc_packed: u32,
+}
+
 /// Borrowed view of a bar-indexed flat step table exposed by a [`StepSource`].
 #[derive(Clone, Copy)]
 pub struct FlatBarTableRef<'a> {
@@ -258,9 +276,17 @@ pub struct FlatBarTableRef<'a> {
     pub sorted: bool,
     pub cut_sorted: bool,
     pub has_crossing_cuts: bool,
+    /// True when every atom denominator is a power of two `<= 256`, enabling
+    /// single-integer `u32` k-way merge keys.
+    pub dyadic_256: bool,
     pub max_value: u16,
     pub bars: &'a [FlatBarSpan],
     pub atoms: &'a [FlatStep],
+    /// Pre-cut cycle-indexed start offsets (`total_cycles + 1`) when
+    /// `has_crossing_cuts` is true and every cut step fits `i32`.
+    pub cut_cycle_starts: &'a [u32],
+    /// Pre-cut, per-cycle-sorted steps indexed by `cut_cycle_starts`.
+    pub cut_atoms: &'a [CutFlatStep],
 }
 
 /// Direct step sink passed to [`StepSource::emit_fast`]: materializes haps
@@ -2590,6 +2616,33 @@ impl Listing {
                 })
             }
             Self::Places(_) => None,
+        }
+    }
+
+    /// Direct register-friendly unpack for small grids, including grids with
+    /// cuts or wide locations (`Self::Grid` when `Grid::SMALL` is set).
+    #[inline(always)]
+    fn fast_small_grid_with_cuts(&self) -> Option<(FastSmallGrid<'_>, CutsSlice<'_>)> {
+        if let Some(fast) = self.fast_uncut_small_grid() {
+            return Some((fast, CutsSlice::EMPTY));
+        }
+        match self {
+            Self::Grid(grid) if (grid.base & Grid::SMALL) != 0 => {
+                let cuts = grid
+                    .side
+                    .as_deref()
+                    .and_then(|s| s.rare.as_deref())
+                    .map_or(CutsSlice::EMPTY, SpareRare::cuts);
+                Some((
+                    FastSmallGrid::Slice {
+                        ticks: grid.ticks.get(),
+                        base: grid.base & !Grid::SMALL,
+                        steps: &grid.small_steps,
+                    },
+                    cuts,
+                ))
+            }
+            _ => None,
         }
     }
 
@@ -6158,6 +6211,16 @@ impl Layer {
     fn listing_fast_uncut(&self) -> Option<FastSmallGrid<'_>> {
         match &self.steps {
             Steps::Listed(listing) => listing.fast_uncut_small_grid(),
+            _ => None,
+        }
+    }
+
+    /// Direct view of a listed small grid (including `Steps::WithPeriod` /
+    /// `Steps::Cached` wrappers and grids with cuts or wide locations).
+    #[inline(always)]
+    fn listing_fast_small_grid(&self) -> Option<(FastSmallGrid<'_>, CutsSlice<'_>)> {
+        match self.steps.inner() {
+            Steps::Listed(listing) => listing.fast_small_grid_with_cuts(),
             _ => None,
         }
     }
@@ -9816,6 +9879,9 @@ pub(crate) fn query_sequence_onto(
                     } else {
                         layer.count().saturating_mul(cycles.div_ceil(pn))
                     }
+                } else if p.numer() == 1 && p.denom() > 1 {
+                    let pd = usize::try_from(p.denom()).unwrap_or(1);
+                    layer.count().saturating_mul(cycles).saturating_mul(pd)
                 } else {
                     layer.count().saturating_mul(cycles)
                 }
@@ -10057,6 +10123,9 @@ pub(crate) fn query_sequence_sorted_runs_onto(
                     } else {
                         layer.count().saturating_mul(cycles.div_ceil(pn))
                     }
+                } else if p.numer() == 1 && p.denom() > 1 {
+                    let pd = usize::try_from(p.denom()).unwrap_or(1);
+                    layer.count().saturating_mul(cycles).saturating_mul(pd)
                 } else {
                     layer.count().saturating_mul(cycles)
                 }

@@ -222,13 +222,16 @@ impl Session {
                         onset_id: event.onset_id,
                         generation: event.generation,
                         whole_begin: event.whole_begin.show(),
+                        whole_begin_cycle: crate::hap_json::CachedCycle(Some(
+                            event.whole_begin.to_f64(),
+                        )),
                         duration_secs: event.duration.to_f64() / event_cps,
                         target_time: event.target_time,
                         live_controls: event.live_controls,
                         ui_visuals: event.ui_visuals,
                         cps: event.cps,
                         value: ValueJson::from_value(&event.value),
-                        value_show: event.value.show(),
+                        value_show: event.value_show.to_string(),
                         non_finite_pitch: crate::hap_json::non_finite_pitch(&event.value),
                         log_line: event.log_line.as_deref().map(str::to_owned),
                         suppress_local_audio,
@@ -646,6 +649,21 @@ impl Session {
     pub fn render_session(
         &mut self,
         saves: &[(f64, impl AsRef<str>)],
+        tail_secs: f64,
+        until_secs: Option<f64>,
+        out_path: &Path,
+        mp3: bool,
+    ) -> Result<RenderReport, RuntimeError> {
+        let saves: Vec<(f64, &str)> = saves
+            .iter()
+            .map(|(at, source)| (*at, source.as_ref()))
+            .collect();
+        self.render_session_inner(&saves, tail_secs, until_secs, out_path, mp3)
+    }
+
+    fn render_session_inner(
+        &mut self,
+        saves: &[(f64, &str)],
         tail_secs: f64,
         until_secs: Option<f64>,
         out_path: &Path,

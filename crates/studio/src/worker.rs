@@ -1,4 +1,26 @@
 //! Bounded actor around the non-`Send` studio engine.
+//!
+//! [`StudioEngine`] owns a QuickJS runtime and a live audio producer, neither
+//! of which is `Send`. This module confines the engine to one dedicated
+//! worker thread and exposes a non-blocking handle (`StudioWorker`) to the
+//! terminal UI so drawing and key handling never stall behind evaluation,
+//! sample loading, or audio scheduling.
+//!
+//! ```text
+//!   TUI thread (non-blocking)                 Worker thread (`studio-engine`)
+//!   =========================                 ===============================
+//!   try_evaluate / stop / ... --[cmd: 2]----> run_engine() owns StudioEngine
+//!   StudioStopHandle (atomic) --[cancel]----> interrupts active JS / render
+//!                             <-[ctrl: 32]--- installs, errors, snapshots (100ms)
+//!                             <-[trace: 8]--- trace batches (dropped when full)
+//!                             <-[Mutex<1>]--- latest UiAudioAnalysisSet
+//! ```
+//!
+//! Bounded channels keep memory and latency predictable under bursty typing:
+//! `COMMAND_CAPACITY = 2` lets the UI coalesce superseding edits via
+//! `command_epoch`, `CONTROL_CAPACITY = 32` (with `MAX_PENDING_CONTROL = 16`
+//! coalescing) prevents snapshot backlogs, and `IDLE_POLL = 50ms` /
+//! `SNAPSHOT_INTERVAL = 100ms` pace background housekeeping.
 
 use std::collections::VecDeque;
 use std::fmt;
@@ -359,14 +381,14 @@ impl StudioWorker {
         #[cfg(feature = "hydra")] hydra: rustel_runtime::hydra::HydraBridge,
     ) -> Result<Self, EngineFailure> {
         Self::spawn_engine(
-            move || StudioEngine::new(config),
+            Box::new(move || StudioEngine::new(config)),
             #[cfg(feature = "hydra")]
             hydra,
         )
     }
 
     fn spawn_engine(
-        make_engine: impl FnOnce() -> Result<StudioEngine, RuntimeError> + Send + 'static,
+        make_engine: Box<dyn FnOnce() -> Result<StudioEngine, RuntimeError> + Send>,
         #[cfg(feature = "hydra")] hydra: rustel_runtime::hydra::HydraBridge,
     ) -> Result<Self, EngineFailure> {
         let (commands, command_rx) = sync_channel(COMMAND_CAPACITY);
@@ -2189,7 +2211,7 @@ mod tests {
         #[test]
         fn engine_thread_survives_query_panic_and_accepts_the_next_edit() {
             let worker = StudioWorker::spawn_engine(
-                || Ok(crate::engine::tests::silent_engine_for_output_selection()),
+                Box::new(|| Ok(crate::engine::tests::silent_engine_for_output_selection())),
                 #[cfg(feature = "hydra")]
                 rustel_runtime::hydra::HydraBridge::new(),
             )

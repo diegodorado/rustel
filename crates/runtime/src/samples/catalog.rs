@@ -568,6 +568,13 @@ fn same_remote_owners(sources: &[GlobalSource]) -> Vec<(usize, usize)> {
 }
 
 /// The distinct file URLs a bank names.
+pub(super) fn cmp_ascii_case_insensitive(a: &str, b: &str) -> std::cmp::Ordering {
+    a.bytes()
+        .map(|byte| byte.to_ascii_lowercase())
+        .cmp(b.bytes().map(|byte| byte.to_ascii_lowercase()))
+        .then_with(|| a.cmp(b))
+}
+
 pub(super) fn bank_file_urls(bank: &Bank) -> Vec<&Arc<str>> {
     match bank {
         Bank::Array(urls) => urls.iter().collect(),
@@ -862,28 +869,36 @@ impl SampleLibrary {
     }
 
     pub fn alias_for_import(&self, spec: &str, original: &str) -> String {
+        {
+            let source_renames = self
+                .shared
+                .source_renames
+                .read()
+                .expect("source bank renames");
+            if !source_renames.is_empty()
+                && let Some(alias) = source_renames.get(&(spec.to_owned(), original.to_owned()))
+            {
+                return alias.clone();
+            }
+        }
+        {
+            let auto_aliases = self
+                .shared
+                .auto_aliases
+                .read()
+                .expect("automatic bank aliases");
+            if !auto_aliases.is_empty()
+                && let Some(alias) = auto_aliases.get(&(spec.to_owned(), original.to_owned()))
+            {
+                return alias.clone();
+            }
+        }
         self.shared
-            .source_renames
+            .renames
             .read()
-            .expect("source bank renames")
-            .get(&(spec.to_owned(), original.to_owned()))
+            .expect("bank renames")
+            .get(original)
             .cloned()
-            .or_else(|| {
-                self.shared
-                    .auto_aliases
-                    .read()
-                    .expect("automatic bank aliases")
-                    .get(&(spec.to_owned(), original.to_owned()))
-                    .cloned()
-            })
-            .or_else(|| {
-                self.shared
-                    .renames
-                    .read()
-                    .expect("bank renames")
-                    .get(original)
-                    .cloned()
-            })
             .unwrap_or_else(|| original.to_owned())
     }
 
@@ -1142,6 +1157,45 @@ impl SampleLibrary {
             if *grant == ScoreFetchAccess::Withdrawn {
                 withdrawn.insert(Arc::clone(url));
                 withdrawn_local |= was_local;
+            }
+        }
+        // Withdraw any custom SF2 soundfonts whose remote/local grant was revoked.
+        {
+            let mut revoked_keys: Vec<Arc<str>> = Vec::new();
+            let mut revoked_cache_keys: Vec<String> = Vec::new();
+            {
+                let mut custom_sf2 = self
+                    .shared
+                    .custom_soundfonts
+                    .write()
+                    .expect("custom soundfonts");
+                custom_sf2.retain(|_, entry| {
+                    let next = access.regrant(&entry.source_url, &entry.access);
+                    if next == ScoreFetchAccess::Withdrawn {
+                        revoked_keys.extend(entry.preset_keys.iter().cloned());
+                        revoked_cache_keys.push(entry.cache_key.clone());
+                        false
+                    } else {
+                        entry.access = next;
+                        true
+                    }
+                });
+            }
+            if !revoked_cache_keys.is_empty() {
+                let mut cache = self
+                    .shared
+                    .custom_soundfont_cache
+                    .lock()
+                    .expect("custom soundfont cache");
+                for key in revoked_cache_keys {
+                    cache.remove(&key);
+                }
+            }
+            if !revoked_keys.is_empty() {
+                let mut fonts = self.shared.fonts.write().expect("font table");
+                for key in revoked_keys {
+                    fonts.remove(&key);
+                }
             }
         }
         if withdrawn.is_empty() {
@@ -1542,27 +1596,42 @@ impl SampleLibrary {
     /// for, and one that quietly went to the network in the middle would
     /// be a very different thing from the one they asked for.
     fn cached_bytes_for(&self, url: &str) -> Option<Vec<u8>> {
-        if url.starts_with("file://") {
-            return fetch_located(url).ok();
-        }
-        // A url a score or a Settings pack named was fetched from an allowed
-        // source and lives in the score cache. The pinned banks live in the
-        // plain cache beside it.
-        let granted = self
+        // Check score source grants first so score `local:` banks stay
+        // confined to `ServedRoot` and withdrawn grants cannot be read.
+        let grant = self
             .shared
             .score_sources
             .read()
             .expect("score sample sources")
-            .contains_key(url);
-        if granted {
-            let cache = &self.shared.score_cache;
-            return read_sample_cache(
-                &cache.path(url, ScoreCacheKind::Audio),
+            .get(url)
+            .cloned();
+        match grant {
+            Some(access @ ScoreFetchAccess::Local { .. }) => {
+                let budget = sample_fetch::FetchBudget::for_one_fetch_with_cancellation(
+                    self.shared.publication.cancellation(),
+                );
+                fetch_score_source_with_budget(
+                    url,
+                    &access,
+                    FileLimit::of(url).bytes,
+                    &budget,
+                    || {},
+                )
+                .ok()
+            }
+            Some(ScoreFetchAccess::Remote { .. }) => read_sample_cache(
+                &self.shared.score_cache.path(url, ScoreCacheKind::Audio),
                 FileLimit::of(url).bytes,
             )
-            .ok();
+            .ok(),
+            Some(ScoreFetchAccess::Withdrawn) => None,
+            None if url.starts_with("file://") => fetch_located(url).ok(),
+            None => read_sample_cache(
+                &cache_path(&self.shared.host_cache, url),
+                FileLimit::of(url).bytes,
+            )
+            .ok(),
         }
-        read_sample_cache(&cache_path(&cache_dir(), url), FileLimit::of(url).bytes).ok()
     }
 
     /// Every sound a score can name right now, for a browser: banks from
@@ -2320,10 +2389,9 @@ impl SampleLibrary {
         }
         for (name, bank) in banks.iter() {
             let urls = bank_file_urls(bank);
-            let lowercase_lookup_copy = name == &name.to_lowercase()
-                && lookup_copies
-                    .get(name)
-                    .is_some_and(|copies| copies.contains(&urls));
+            let lowercase_lookup_copy = lookup_copies.get(name).is_some_and(|copies| {
+                !name.chars().any(char::is_uppercase) && copies.contains(&urls)
+            });
             if !lowercase_lookup_copy {
                 sounds += 1;
             }
@@ -2544,12 +2612,7 @@ impl SampleLibrary {
             drop(custom);
 
             for (pack_name, mut entries) in grouped {
-                entries.sort_by(|a, b| {
-                    a.name
-                        .to_ascii_lowercase()
-                        .cmp(&b.name.to_ascii_lowercase())
-                        .then_with(|| a.name.cmp(&b.name))
-                });
+                entries.sort_by(|a, b| cmp_ascii_case_insensitive(&a.name, &b.name));
                 let first_category = entries[0].category;
                 let import_spec = entries[0].import_spec.clone();
                 let source = import_spec.clone().unwrap_or_else(|| pack_name.clone());
@@ -2680,11 +2743,7 @@ impl SampleLibrary {
                 let shortcut = source_shortcut(&pack.url);
                 if self.is_font_source(pack) {
                     let mut gm_entries: Vec<(&String, &Vec<Arc<str>>)> = self.gm.iter().collect();
-                    gm_entries.sort_by(|a, b| {
-                        a.0.to_ascii_lowercase()
-                            .cmp(&b.0.to_ascii_lowercase())
-                            .then_with(|| a.0.cmp(b.0))
-                    });
+                    gm_entries.sort_by(|a, b| cmp_ascii_case_insensitive(a.0, b.0));
                     let mut pack_urls: HashSet<Arc<str>> = HashSet::new();
                     for (name, fonts) in &gm_entries {
                         let distinct_urls: HashSet<Arc<str>> = fonts
@@ -2761,18 +2820,13 @@ impl SampleLibrary {
                 let mut visible: Vec<&(String, Bank)> = pack_banks
                     .iter()
                     .filter(|(name, bank)| {
-                        let urls = bank_file_urls(bank);
-                        !(name == &name.to_lowercase()
-                            && lookup_copies
-                                .get(name)
-                                .is_some_and(|copies| copies.contains(&urls)))
+                        !lookup_copies.get(name).is_some_and(|copies| {
+                            !name.chars().any(char::is_uppercase)
+                                && copies.contains(&bank_file_urls(bank))
+                        })
                     })
                     .collect();
-                visible.sort_by(|a, b| {
-                    a.0.to_ascii_lowercase()
-                        .cmp(&b.0.to_ascii_lowercase())
-                        .then_with(|| a.0.cmp(&b.0))
-                });
+                visible.sort_by(|a, b| cmp_ascii_case_insensitive(&a.0, &b.0));
 
                 let mut pack_urls: HashSet<Arc<str>> = HashSet::new();
                 for (name, bank) in &visible {
@@ -3295,17 +3349,15 @@ mod tests {
         }
     }
 
-    /// A source turned off takes its banks with it, and the grant of each
-    /// of their files. The source still allowed keeps its bank, and a pack
-    /// imported in Settings keeps loading.
-    #[test]
-    fn a_withdrawn_source_takes_its_banks_and_leaves_the_rest() {
+    fn serve_once_json(
+        body_for_origin: impl FnOnce(&str) -> String,
+    ) -> (String, std::thread::JoinHandle<()>) {
         use crate::samples::manifest_worker_tests::drain_request;
         use std::io::Write;
 
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind server");
         let origin = format!("http://{}", listener.local_addr().expect("address"));
-        let body = format!(r#"{{"_base":"{origin}/","pack":"p.wav"}}"#);
+        let body = body_for_origin(&origin);
         let server = std::thread::spawn(move || {
             let (stream, _) = listener.accept().expect("accept");
             let mut stream = drain_request(stream);
@@ -3316,6 +3368,24 @@ mod tests {
             )
             .expect("write response");
         });
+        (origin, server)
+    }
+
+    fn access_allowing(origins: &[&str]) -> ScoreSampleAccess {
+        let mut access = ScoreSampleAccess::denied();
+        for origin in origins {
+            access.permit_source(origin).expect("permit test origin");
+        }
+        access
+    }
+
+    /// A source turned off takes its banks with it, and the grant of each
+    /// of their files. The source still allowed keeps its bank, and a pack
+    /// imported in Settings keeps loading.
+    #[test]
+    fn a_withdrawn_source_takes_its_banks_and_leaves_the_rest() {
+        let (origin, server) =
+            serve_once_json(|origin| format!(r#"{{"_base":"{origin}/","pack":"p.wav"}}"#));
         let library = SampleLibrary::empty();
         let reports = library.adopt_global_sources_settled(&[GlobalSource {
             spec: format!("{origin}/withdraw-{}.json", std::process::id()),
@@ -3324,9 +3394,7 @@ mod tests {
         server.join().expect("server");
         assert!(library.knows("pack"), "{reports:?}");
 
-        let mut before = ScoreSampleAccess::denied();
-        before.permit_source("http://kit.invalid").unwrap();
-        before.permit_source("http://kept.invalid").unwrap();
+        let before = access_allowing(&["http://kit.invalid", "http://kept.invalid"]);
         for (map, base) in [
             (r#"{"kit":"a.wav"}"#, "http://kit.invalid/"),
             (r#"{"kept":"b.wav"}"#, "http://kept.invalid/"),
@@ -3335,8 +3403,7 @@ mod tests {
                 .register_score_custom(map, Some(base), &before)
                 .expect("an allowed bank");
         }
-        let mut after = ScoreSampleAccess::denied();
-        after.permit_source("http://kept.invalid").unwrap();
+        let after = access_allowing(&["http://kept.invalid"]);
         library.withdraw_sources(&after);
 
         assert!(!library.knows("kit"), "the bank of the source turned off");
@@ -3359,22 +3426,8 @@ mod tests {
     /// still loads and keeps its count.
     #[test]
     fn one_bad_source_fails_only_its_own_row() {
-        use crate::samples::manifest_worker_tests::drain_request;
-        use std::io::Write;
-
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind server");
-        let origin = format!("http://{}", listener.local_addr().expect("address"));
-        let body = format!(r#"{{"_base":"{origin}/","pack":"p.wav"}}"#);
-        let server = std::thread::spawn(move || {
-            let (stream, _) = listener.accept().expect("accept");
-            let mut stream = drain_request(stream);
-            write!(
-                stream,
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            )
-            .expect("write response");
-        });
+        let (origin, server) =
+            serve_once_json(|origin| format!(r#"{{"_base":"{origin}/","pack":"p.wav"}}"#));
         let library = SampleLibrary::empty();
         let good = format!("{origin}/one-bad-{}.json", std::process::id());
         let reports = library.adopt_global_sources_settled(&[
@@ -3437,14 +3490,11 @@ mod tests {
         ] {
             library.note_samples_source_for_tests(spec);
         }
-        let mut both = ScoreSampleAccess::denied();
-        both.permit_source("http://kit.invalid").unwrap();
-        both.permit_source("http://kept.invalid").unwrap();
+        let both = access_allowing(&["http://kit.invalid", "http://kept.invalid"]);
         library
             .register_score_custom(r#"{"kit":"a.wav"}"#, Some("http://kit.invalid/"), &both)
             .expect("an allowed bank");
-        let mut kept = ScoreSampleAccess::denied();
-        kept.permit_source("http://kept.invalid").unwrap();
+        let kept = access_allowing(&["http://kept.invalid"]);
         let standing = |spec: &str| library.samples_source_state(spec);
 
         library.withdraw_sources(&kept);
@@ -3506,22 +3556,8 @@ mod tests {
     /// Settings that it names keeps the grant of the pack.
     #[test]
     fn a_registration_armed_before_a_withdrawal_publishes_under_the_new_policy() {
-        use crate::samples::manifest_worker_tests::drain_request;
-        use std::io::Write;
-
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind server");
-        let origin = format!("http://{}", listener.local_addr().expect("address"));
-        let body = format!(r#"{{"_base":"{origin}/","pack":"p.wav"}}"#);
-        let server = std::thread::spawn(move || {
-            let (stream, _) = listener.accept().expect("accept");
-            let mut stream = drain_request(stream);
-            write!(
-                stream,
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            )
-            .expect("write response");
-        });
+        let (origin, server) =
+            serve_once_json(|origin| format!(r#"{{"_base":"{origin}/","pack":"p.wav"}}"#));
         let library = SampleLibrary::empty();
         let reports = library.adopt_global_sources_settled(&[GlobalSource {
             spec: format!("{origin}/late-{}.json", std::process::id()),
@@ -3530,12 +3566,8 @@ mod tests {
         server.join().expect("server");
         assert!(library.knows("pack"), "{reports:?}");
 
-        let mut before = ScoreSampleAccess::denied();
-        before.permit_source("http://kit.invalid").unwrap();
-        before.permit_source("http://kept.invalid").unwrap();
-        before.permit_source(&origin).unwrap();
-        let mut after = ScoreSampleAccess::denied();
-        after.permit_source("http://kept.invalid").unwrap();
+        let before = access_allowing(&["http://kit.invalid", "http://kept.invalid", &origin]);
+        let after = access_allowing(&["http://kept.invalid"]);
         library.withdraw_sources(&after);
 
         let pack_map = r#"{"also":"p.wav"}"#;
@@ -3568,25 +3600,9 @@ mod tests {
     /// gives the score's bank back under its import.
     #[test]
     fn a_set_bank_over_an_imported_name_is_not_filed_under_the_import() {
-        use crate::samples::manifest_worker_tests::drain_request;
-        use std::io::Write;
-
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind server");
-        let origin = format!("http://{}", listener.local_addr().expect("address"));
-        let body = r#"{"bd":"bd.wav"}"#;
-        let server = std::thread::spawn(move || {
-            let (stream, _) = listener.accept().expect("accept");
-            let mut stream = drain_request(stream);
-            write!(
-                stream,
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            )
-            .expect("write response");
-        });
+        let (origin, server) = serve_once_json(|_| r#"{"bd":"bd.wav"}"#.to_owned());
         let library = SampleLibrary::empty();
-        let mut access = ScoreSampleAccess::denied();
-        access.permit_source(&origin).expect("the server's origin");
+        let access = access_allowing(&[&origin]);
         let unique = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
@@ -3662,25 +3678,9 @@ mod tests {
     /// back. The next set does not file the name under the import.
     #[test]
     fn a_withdrawn_import_under_a_set_bank_files_nothing_once_the_set_closes() {
-        use crate::samples::manifest_worker_tests::drain_request;
-        use std::io::Write;
-
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind server");
-        let origin = format!("http://{}", listener.local_addr().expect("address"));
-        let body = r#"{"bd":"bd.wav"}"#;
-        let server = std::thread::spawn(move || {
-            let (stream, _) = listener.accept().expect("accept");
-            let mut stream = drain_request(stream);
-            write!(
-                stream,
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            )
-            .expect("write response");
-        });
+        let (origin, server) = serve_once_json(|_| r#"{"bd":"bd.wav"}"#.to_owned());
         let library = SampleLibrary::empty();
-        let mut access = ScoreSampleAccess::denied();
-        access.permit_source(&origin).expect("the server's origin");
+        let access = access_allowing(&[&origin]);
         let unique = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
@@ -4106,5 +4106,63 @@ mod tests {
         assert_eq!(ready_cat.packs[0].manifest_state, ManifestState::Ready);
         assert!(ready_cat.packs[0].manifest_error.is_none());
         assert_eq!(ready_cat.packs[0].sounds, 1);
+    }
+
+    #[test]
+    fn cached_bytes_for_honors_served_root_and_withdrawn_grants() {
+        let dir = tempfile::tempdir().expect("local root");
+        let outside = tempfile::tempdir().expect("outside dir");
+        let inside_file = dir.path().join("c# kick.wav");
+        let outside_file = outside.path().join("secret.wav");
+        std::fs::write(&inside_file, b"RIFFinside").expect("write inside");
+        std::fs::write(&outside_file, b"RIFFoutside").expect("write outside");
+
+        let library = SampleLibrary::empty();
+        let root = Arc::new(crate::sample_server::ServedRoot::open(dir.path()).expect("root"));
+        let inside_url: Arc<str> = url::Url::from_file_path(root.path().join("c# kick.wav"))
+            .expect("inside url")
+            .to_string()
+            .into();
+        let outside_url: Arc<str> =
+            url::Url::from_file_path(outside_file.canonicalize().expect("canonical outside"))
+                .expect("outside url")
+                .to_string()
+                .into();
+        {
+            let mut grants = library
+                .shared
+                .score_sources
+                .write()
+                .expect("score sample sources");
+            grants.insert(
+                Arc::clone(&inside_url),
+                ScoreFetchAccess::Local {
+                    root: Arc::clone(&root),
+                },
+            );
+            grants.insert(
+                Arc::clone(&outside_url),
+                ScoreFetchAccess::Local {
+                    root: Arc::clone(&root),
+                },
+            );
+        }
+
+        // Percent-encoded filename inside the permitted root succeeds via ServedRoot.
+        assert_eq!(
+            library.cached_bytes_for(&inside_url).as_deref(),
+            Some(b"RIFFinside".as_slice())
+        );
+        // A file outside the permitted root is refused even with a `file://` URL.
+        assert!(library.cached_bytes_for(&outside_url).is_none());
+
+        // Withdrawn grants are never served from disk or cache.
+        library
+            .shared
+            .score_sources
+            .write()
+            .expect("score sample sources")
+            .insert(Arc::clone(&inside_url), ScoreFetchAccess::Withdrawn);
+        assert!(library.cached_bytes_for(&inside_url).is_none());
     }
 }

@@ -1,4 +1,29 @@
 //! The plugin list, the plugin thread, and the names a score uses.
+//!
+//! VST3 plugins are stateful native DLLs whose lifecycle (loading, preset
+//! restores, tail flushes, teardown) must stay off the audio callback thread
+//! and can crash or hang. `Host` isolates that work behind two mechanisms:
+//!
+//! ```text
+//!  Score / Audio engine              Host (Mutex<State>)
+//!  ────────────────────              ───────────────────
+//!  scan() ────────────────────────►  child-process scanner (`WorkerProgram`)
+//!                                    (crash in one bundle kills only child)
+//!
+//!  prepare/take(key, rate, slot) ──► plugin worker thread (serialized COM)
+//!         │                                │
+//!         │  Lent { copy, host }           │ builds / restores preset
+//!         ▼                                ▼
+//!  audio callback runs copy         parked pool (<= MAX_PARKED = INSERT_SLOTS)
+//!         │                                ▲
+//!         └──── Drop(Lent) ────────────────┘
+//!               └─ flush_tail() on worker, then park or evict
+//! ```
+//!
+//! When the parked pool reaches [`MAX_PARKED`], [`State::make_room`] evicts in
+//! rank order: failed builds first, then unreferenced chains, then idle copies
+//! (never evicting active render chains). A copy that faults during audio
+//! rendering is dropped on return and scheduled for renewal on the next try.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::OsString;
@@ -2431,7 +2456,7 @@ impl Host {
     /// plugin with the class the file names. A score then plays the preset
     /// by the name of the file. Gives the plugin name and the preset name.
     pub fn add_preset(&self, file: &Path) -> Result<(String, String), String> {
-        let bytes = std::fs::read(file).map_err(|error| error.to_string())?;
+        let bytes = crate::preset::read_file(file)?;
         let class = crate::preset::parse(&bytes)?.class.to_owned();
         let (plugin, root) = {
             let state = self.state();
@@ -2451,14 +2476,22 @@ impl Host {
         let folder =
             preset_folder(&root, &plugin).unwrap_or_else(|| root.join(folder_name(&plugin)));
         let target = folder.join(file.file_name().unwrap_or_default());
-        if target.exists() {
-            return Err(format!(
-                "{plugin} has a preset with the name '{preset}' already"
-            ));
+        std::fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
+        let mut out = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&target)
+            .map_err(|error| {
+                if error.kind() == std::io::ErrorKind::AlreadyExists {
+                    format!("{plugin} has a preset with the name '{preset}' already")
+                } else {
+                    error.to_string()
+                }
+            })?;
+        if let Err(error) = std::io::Write::write_all(&mut out, &bytes) {
+            let _ = std::fs::remove_file(&target);
+            return Err(error.to_string());
         }
-        std::fs::create_dir_all(&folder)
-            .and_then(|()| std::fs::copy(file, &target))
-            .map_err(|error| error.to_string())?;
         // The read of the preset folders knows the new file now: no read of
         // the disk again. A preset of an added folder with this name, in
         // the form of `canonical`, gives way, as a read of the disk puts
@@ -3990,7 +4023,8 @@ impl Host {
                 let file = preset
                     .as_deref()
                     .map(|path| {
-                        std::fs::read(path).map_err(|error| format!("{}: {error}", path.display()))
+                        crate::preset::read_file(path)
+                            .map_err(|error| format!("{}: {error}", path.display()))
                     })
                     .transpose();
                 let built = file.and_then(|file| {

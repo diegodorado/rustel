@@ -20,9 +20,8 @@ later version.
 use crate::ops::PatOps;
 use crate::value::OrderedMap;
 use crate::{Hap, Value, signal_query_error};
-use once_cell::sync::Lazy;
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 
 /// Float modulo wrapped into `[0, m)`.
 fn js_mod(n: f64, m: f64) -> f64 {
@@ -36,6 +35,30 @@ fn trim_freq(freq: f64) -> f64 {
     }
     let magnitude = freq.abs().log10().floor();
     let decimals = (9.0 - magnitude).clamp(0.0, 16.0) as usize;
+    struct StackBuf {
+        buf: [u8; 64],
+        len: usize,
+    }
+    impl std::fmt::Write for StackBuf {
+        fn write_str(&mut self, s: &str) -> std::fmt::Result {
+            let bytes = s.as_bytes();
+            if self.len + bytes.len() > self.buf.len() {
+                return Err(std::fmt::Error);
+            }
+            self.buf[self.len..self.len + bytes.len()].copy_from_slice(bytes);
+            self.len += bytes.len();
+            Ok(())
+        }
+    }
+    let mut stack = StackBuf {
+        buf: [0; 64],
+        len: 0,
+    };
+    if std::fmt::Write::write_fmt(&mut stack, format_args!("{freq:.decimals$}")).is_ok()
+        && let Ok(text) = std::str::from_utf8(&stack.buf[..stack.len])
+    {
+        return text.parse().unwrap_or(freq);
+    }
     format!("{freq:.decimals$}").parse().unwrap_or(freq)
 }
 
@@ -156,13 +179,8 @@ fn is_js_object(value: &Value) -> bool {
 fn destructure(value: &Value, key: &str) -> (Option<Value>, OrderedMap) {
     match value {
         Value::Object(map) => {
-            let picked = map.get(key).cloned();
-            let mut rest = OrderedMap::new();
-            for (k, v) in map.iter() {
-                if k != key {
-                    rest.insert(k.to_string(), v.clone());
-                }
-            }
+            let mut rest = map.clone();
+            let picked = rest.remove(key);
             (picked, rest)
         }
         _ => (None, OrderedMap::new()),
@@ -225,10 +243,10 @@ fn is_edo(name: &str) -> bool {
     edo_digits(name).is_some()
 }
 
-/// A named scale resolved to ratios, or a raw ratio list used as-is - then
-/// EVERY path is multiplied by the 220 Hz default base unconditionally.
+/// A named scale resolved to ratios, or a raw ratio list used as-is; every
+/// path is then multiplied by the 220 Hz default base.
 fn get_xen_scale(arg: &Value) -> Result<Vec<f64>, String> {
-    let ratios = match arg {
+    let mut ratios = match arg {
         Value::List(items) => items.iter().map(xen_ratio).collect::<Vec<f64>>(),
         Value::Str(name) => {
             if is_edo(name) {
@@ -251,10 +269,10 @@ fn get_xen_scale(arg: &Value) -> Result<Vec<f64>, String> {
         // Anything else fails with the verbatim scale.map TypeError.
         _ => return Err("scale.map is not a function".into()),
     };
-    Ok(ratios
-        .iter()
-        .map(|ratio| ratio * XEN_DEFAULT_BASE)
-        .collect())
+    for ratio in &mut ratios {
+        *ratio *= XEN_DEFAULT_BASE;
+    }
+    Ok(ratios)
 }
 
 fn xen_ratio(value: &Value) -> f64 {
@@ -489,25 +507,21 @@ pub fn with_base<P: PatOps>(pat: &P, arg: Value) -> P {
         let hap = &*crate::combinators::materialized_hap(hap);
         let is_object = is_js_object(&hap.value);
         let raw_freq = if is_object {
-            destructure(&hap.value, "freq").0
+            match &hap.value {
+                Value::Object(map) => map.get("freq"),
+                _ => None,
+            }
         } else {
-            Some(hap.value.clone())
+            Some(&hap.value)
         };
         // Falsy frequencies pass through untouched.
         let Some(raw_freq) = raw_freq.filter(|f| !is_falsy(f)) else {
             return Some(hap.clone());
         };
-        let freq = js_number(&raw_freq) * base / original_base;
+        let freq = js_number(raw_freq) * base / original_base;
         let value = if is_object {
-            let (_, _) = ((), ());
             let mut rest = match &hap.value {
-                Value::Object(map) => {
-                    let mut rest = OrderedMap::new();
-                    for (k, v) in map.iter() {
-                        rest.insert(k.to_string(), v.clone());
-                    }
-                    rest
-                }
+                Value::Object(map) => map.clone(),
                 _ => OrderedMap::new(),
             };
             rest.insert("freq".into(), Value::F64(freq));
@@ -723,10 +737,10 @@ impl EdoPitchesCache {
     }
 }
 
-static EDO_PITCHES_CACHE: Lazy<Mutex<EdoPitchesCache>> = Lazy::new(Mutex::default);
+static EDO_PITCHES_CACHE: LazyLock<Mutex<EdoPitchesCache>> = LazyLock::new(Mutex::default);
 
 /// Just-intonation ratio → interval-label table.
-static RATIO_INTERVALS: Lazy<Vec<(f64, &'static str)>> = Lazy::new(|| {
+static RATIO_INTERVALS: LazyLock<Vec<(f64, &'static str)>> = LazyLock::new(|| {
     vec![
         (1.0, "P1"),
         (16.0 / 15.0, "m2"),
