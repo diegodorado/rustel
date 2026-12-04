@@ -29,7 +29,7 @@ Mondo has no object for the parameters, so a key and a value follow the name
 for each one. A key is a word, and a value is a pattern, as in a Strudel score:
 
 ```js
-mondo`s [bd sd] # vst ott depth 0.6 mix [0.2 0.8]`
+mondo`s [bd sd] # vst ott depth 0.6 time [0.2 0.8]`
 mondo`vsti "serum 2" preset "Dark Bass" # note [c2 eb2]`
 ```
 
