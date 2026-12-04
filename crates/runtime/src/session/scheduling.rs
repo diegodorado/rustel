@@ -1,3 +1,32 @@
+//! Live scheduling turns: budget selection, horizon fill, audio conversion,
+//! and VST handover accounting.
+//!
+//! Each live producer turn refills the audio ring up to its target cover while
+//! protecting whatever audio is already buffered on the device:
+//!
+//! ```text
+//!  clock(now) + mode ──► live_query_budget_at()
+//!                          ├─ InitialPrefill:     fixed startup ceiling
+//!                          ├─ ReplacementPrefill: cycle-share ceiling
+//!                          └─ Steady:             horizon_remaining - reserve
+//!                                   │
+//!                                   ▼
+//!                        scheduler.tick() (JS / native query)
+//!                                   │
+//!                    ┌──────────────┴──────────────┐
+//!                    ▼                             ▼
+//!          convert onsets -> AudioEvents     external routes (MIDI/OSC/Serial)
+//!          + VST chain/lead handover ledger
+//!                    │
+//!                    ▼
+//!          WindowDispositions ──► publish batch | retry | await samples
+//! ```
+//!
+//! In `Steady` mode, fixed per-cycle query refusals advance past the broken
+//! cycle so the rest of the set keeps playing; in `ReplacementPrefill`, any
+//! refusal rejects the whole unpublished candidate so the outgoing score stays
+//! audible.
+
 use super::*;
 
 /// Why a hap that `.midi()` sends plays nothing: it has no MIDI message to
@@ -203,6 +232,7 @@ impl Session {
                     onset_id: 0,
                     generation,
                     whole_begin: whole_begin.show(),
+                    whole_begin_cycle: crate::hap_json::CachedCycle(Some(whole_begin.to_f64())),
                     duration_secs,
                     target_time: self.time_at_cycle(whole_begin),
                     cps: None,
@@ -277,14 +307,14 @@ impl Session {
         }
     }
 
-    /// Make the next live reload take over at `time` (device seconds):
-    /// the old generation keeps sounding until then, the new one is queried
-    /// from there. Consumed by that reload.
     /// Drop a takeover time the reload it was set for never consumed.
     pub fn clear_next_takeover_time(&mut self) {
         self.takeover_override = None;
     }
 
+    /// Make the next live reload take over at `time` (device seconds):
+    /// the old generation keeps sounding until then, the new one is queried
+    /// from there. Consumed by that reload.
     pub fn set_next_takeover_time(&mut self, time: f64) {
         self.takeover_override = Some(time);
     }
@@ -918,11 +948,14 @@ impl Session {
                     onset_id: event.onset_id,
                     generation: event.generation,
                     whole_begin: event.whole_begin.show(),
+                    whole_begin_cycle: crate::hap_json::CachedCycle(Some(
+                        event.whole_begin.to_f64(),
+                    )),
                     duration_secs: event.duration.to_f64() / event.cps.unwrap_or(cps),
                     target_time: event.target_time,
                     cps: event.cps,
                     value: ValueJson::from_value(&event.value),
-                    value_show: event.value.show(),
+                    value_show: event.value_show.to_string(),
                     non_finite_pitch: None,
                     live_controls: event.live_controls,
                     ui_visuals: event.ui_visuals,

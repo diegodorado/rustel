@@ -92,7 +92,11 @@ pub(crate) fn scalar_event_detailed(
 /// `whole_begin` has no cycle of its own. The clock time then serves as the
 /// musical time.
 fn onset_cycle(onset: &OnsetEventJson, cps: f64) -> f64 {
-    whole_begin_cycle(&onset.whole_begin).unwrap_or(onset.target_time * onset.cps_or(cps))
+    onset
+        .whole_begin_cycle
+        .0
+        .or_else(|| whole_begin_cycle(&onset.whole_begin))
+        .unwrap_or(onset.target_time * onset.cps_or(cps))
 }
 
 /// [`scalar_event_detailed`] at the clock time `target_time`, in seconds,
@@ -597,34 +601,20 @@ struct ConvertedLookup<'a> {
 
 #[cfg(feature = "vst")]
 impl rustel_voice::SampleLookup for ConvertedLookup<'_> {
-    fn resolve(&self, s: &str, n: f64, midi: f64) -> rustel_voice::SampleResolution {
-        self.samples.resolve(s, n, midi)
-    }
-
-    fn note_range(&self, s: &str, n: f64) -> Option<(f64, f64)> {
-        self.samples.note_range(s, n)
-    }
-
-    fn bus_names(&self) -> Option<&rustel_voice::BusNames> {
-        self.samples.bus_names()
-    }
+    crate::delegate_sample_lookup_methods!(
+        samples;
+        resolve,
+        note_range,
+        bus_names,
+        insert_param,
+        insert_speech,
+    );
 
     fn insert(
         &self,
         request: &rustel_voice::PluginRequest<'_>,
     ) -> Result<Option<rustel_audio::InsertControls>, String> {
         Ok(self.controls.instrument.filter(|_| request.instrument))
-    }
-
-    fn insert_param(&self, name: &str, instrument: bool, param: &str) -> Option<(u32, f64)> {
-        self.samples.insert_param(name, instrument, param)
-    }
-
-    fn insert_speech(
-        &self,
-        request: &rustel_voice::SpeechRequest<'_>,
-    ) -> Result<rustel_voice::SampleResolution, String> {
-        self.samples.insert_speech(request)
     }
 
     fn csound(
@@ -650,17 +640,14 @@ struct PlannedLookup<'a> {
 
 #[cfg(feature = "vst")]
 impl rustel_voice::SampleLookup for PlannedLookup<'_> {
-    fn resolve(&self, s: &str, n: f64, midi: f64) -> rustel_voice::SampleResolution {
-        self.samples.resolve(s, n, midi)
-    }
-
-    fn note_range(&self, s: &str, n: f64) -> Option<(f64, f64)> {
-        self.samples.note_range(s, n)
-    }
-
-    fn bus_names(&self) -> Option<&rustel_voice::BusNames> {
-        self.samples.bus_names()
-    }
+    crate::delegate_sample_lookup_methods!(
+        samples;
+        resolve,
+        note_range,
+        bus_names,
+        insert_speech,
+        csound,
+    );
 
     fn insert(
         &self,
@@ -680,20 +667,6 @@ impl rustel_voice::SampleLookup for PlannedLookup<'_> {
         self.plan
             .insert_param(name, instrument, param)
             .or_else(|| self.samples.insert_param(name, instrument, param))
-    }
-
-    fn insert_speech(
-        &self,
-        request: &rustel_voice::SpeechRequest<'_>,
-    ) -> Result<rustel_voice::SampleResolution, String> {
-        self.samples.insert_speech(request)
-    }
-
-    fn csound(
-        &self,
-        request: &rustel_voice::CsoundRequest<'_>,
-    ) -> Result<rustel_audio::InsertControls, String> {
-        self.samples.csound(request)
     }
 }
 
@@ -884,6 +857,11 @@ pub(crate) fn write_scalar_mp3_with_dispatch(
 /// Returns an unsupported-format error without the `mp3-export` feature.
 #[cfg(feature = "mp3-export")]
 pub fn encode_mp3(path: impl AsRef<Path>, sample_rate: u32, pcm: &[f32]) -> io::Result<usize> {
+    encode_mp3_inner(path.as_ref(), sample_rate, pcm)
+}
+
+#[cfg(feature = "mp3-export")]
+fn encode_mp3_inner(path: &Path, sample_rate: u32, pcm: &[f32]) -> io::Result<usize> {
     use mp3lame_encoder::{Builder, FlushNoGap, InterleavedPcm};
 
     let mut builder =
@@ -922,7 +900,7 @@ pub fn encode_mp3(path: impl AsRef<Path>, sample_rate: u32, pcm: &[f32]) -> io::
         .map_err(|error| io::Error::other(format!("mp3 flush: {error}")))?;
     // SAFETY: as above, within the same reservation.
     unsafe { mp3.set_len(mp3.len() + flushed) };
-    std::fs::write(&path, &mp3).map_err(|error| cannot_write(path.as_ref(), error))?;
+    std::fs::write(path, &mp3).map_err(|error| cannot_write(path, error))?;
     Ok(quantised.len() / 2)
 }
 
@@ -1457,24 +1435,11 @@ impl<'a> ProbeLookup<'a> {
 }
 
 impl rustel_voice::SampleLookup for ProbeLookup<'_> {
+    crate::delegate_sample_lookup_methods!(inner; bus_names, insert, insert_param, csound);
+
     fn resolve(&self, s: &str, n: f64, midi: f64) -> rustel_voice::SampleResolution {
         self.touched.set(true);
         self.inner.resolve(s, n, midi)
-    }
-
-    fn bus_names(&self) -> Option<&rustel_voice::BusNames> {
-        self.inner.bus_names()
-    }
-
-    fn insert(
-        &self,
-        request: &rustel_voice::PluginRequest<'_>,
-    ) -> Result<Option<rustel_audio::InsertControls>, String> {
-        self.inner.insert(request)
-    }
-
-    fn insert_param(&self, name: &str, instrument: bool, param: &str) -> Option<(u32, f64)> {
-        self.inner.insert_param(name, instrument, param)
     }
 
     fn insert_speech(
@@ -1483,13 +1448,6 @@ impl rustel_voice::SampleLookup for ProbeLookup<'_> {
     ) -> Result<rustel_voice::SampleResolution, String> {
         self.touched.set(true);
         self.inner.insert_speech(request)
-    }
-
-    fn csound(
-        &self,
-        request: &rustel_voice::CsoundRequest<'_>,
-    ) -> Result<rustel_audio::InsertControls, String> {
-        self.inner.csound(request)
     }
 
     fn note_range(&self, s: &str, n: f64) -> Option<(f64, f64)> {
@@ -1545,12 +1503,47 @@ pub(crate) fn onsets_need_sample_library(
 /// stop in the sample rounds, in the plan or before the writer gives the
 /// error of [`RenderStop::check`], and the render writes no file.
 #[allow(clippy::too_many_arguments)]
+pub(crate) fn write_scalar_wav_controlled_with_dispatch(
+    path: impl AsRef<Path>,
+    sample_rate: u32,
+    duration_secs: f64,
+    onsets: &[OnsetEventJson],
+    cps: f64,
+    library: Option<&crate::samples::SampleLibrary>,
+    report: bool,
+    control: rustel_audio::RenderControl<'_, '_>,
+    format: rustel_audio::WavSampleFormat,
+    dispatch: DspDispatch,
+    max_polyphony: usize,
+    csound: Option<&crate::csound::State>,
+    stems: bool,
+    stop: &RenderStop,
+) -> io::Result<(usize, Vec<String>, Vec<String>)> {
+    write_scalar_wav_controlled_with_dispatch_inner(
+        path.as_ref(),
+        sample_rate,
+        duration_secs,
+        onsets,
+        cps,
+        library,
+        report,
+        control,
+        format,
+        dispatch,
+        max_polyphony,
+        csound,
+        stems,
+        stop,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
 #[allow(
     clippy::print_stderr,
     reason = "refusal records are the direct diagnostic channel"
 )]
-pub(crate) fn write_scalar_wav_controlled_with_dispatch(
-    path: impl AsRef<Path>,
+fn write_scalar_wav_controlled_with_dispatch_inner(
+    path: &Path,
     sample_rate: u32,
     duration_secs: f64,
     onsets: &[OnsetEventJson],
@@ -1635,7 +1628,7 @@ pub(crate) fn write_scalar_wav_controlled_with_dispatch(
     }
     // A folder the stems door refuses builds no plugin copy.
     if stems {
-        rustel_audio::check_stems_folder(path.as_ref()).map_err(io::Error::other)?;
+        rustel_audio::check_stems_folder(path).map_err(io::Error::other)?;
     }
     // The plan comes before the choice of the door, so both doors play the
     // copies, the leads and the refusals of one plan.
@@ -1811,6 +1804,15 @@ pub fn write_silent_wav(
     channels: u16,
     duration_secs: f64,
 ) -> io::Result<usize> {
+    write_silent_wav_inner(path.as_ref(), sample_rate, channels, duration_secs)
+}
+
+fn write_silent_wav_inner(
+    path: &Path,
+    sample_rate: u32,
+    channels: u16,
+    duration_secs: f64,
+) -> io::Result<usize> {
     // Every one of these values derives from caller input. Refuse a value
     // that cannot be encoded: a saturating multiply would hide the overflow
     // and write a plausible header for a file nobody asked for.
@@ -1870,7 +1872,7 @@ pub fn write_silent_wav(
         ));
     }
     let data_bytes = data_bytes as u32;
-    let mut file = File::create(&path).map_err(|error| cannot_write(path.as_ref(), error))?;
+    let mut file = File::create(path).map_err(|error| cannot_write(path, error))?;
 
     // RIFF header
     file.write_all(b"RIFF")?;
@@ -1915,6 +1917,14 @@ pub(crate) fn write_onset_dump_until(
     onsets: &[OnsetEventJson],
     stop: &RenderStop,
 ) -> io::Result<()> {
+    write_onset_dump_until_inner(path.as_ref(), onsets, stop)
+}
+
+fn write_onset_dump_until_inner(
+    path: &Path,
+    onsets: &[OnsetEventJson],
+    stop: &RenderStop,
+) -> io::Result<()> {
     /// A file that takes no write after a cancel.
     struct Cancellable<'a> {
         file: File,
@@ -1936,7 +1946,6 @@ pub(crate) fn write_onset_dump_until(
     if stop.cancelled() {
         return Err(cancelled());
     }
-    let path = path.as_ref();
     // The dump of a long render is large: each write of the encoder goes
     // to the file in blocks.
     let mut dump = io::BufWriter::new(Cancellable {
@@ -2048,6 +2057,7 @@ mod stretch_chain_tests {
                 onset_id: 1,
                 generation: 1,
                 whole_begin: String::new(),
+                whole_begin_cycle: crate::hap_json::CachedCycle::default(),
                 duration_secs: 0.5,
                 target_time: time,
                 live_controls: [0; 4],
@@ -2555,6 +2565,7 @@ mod tests {
             onset_id: 7,
             generation: 1,
             whole_begin: "0/1".into(),
+            whole_begin_cycle: crate::hap_json::CachedCycle::default(),
             duration_secs: 0.25,
             target_time: 0.0,
             live_controls: [0; 4],
