@@ -518,13 +518,6 @@ fn default_language(lang: Option<Language>, settings: &UiSettings) -> Language {
     lang.unwrap_or(settings.default_language)
 }
 
-/// The language a launch names: that of a score named on the command line,
-/// as its extension says, as if `--lang` named it; else `--lang`. The file
-/// is in its own language whatever `--lang` says.
-fn launch_language(path: Option<&std::path::Path>, lang: Option<Language>) -> Option<Language> {
-    path.and_then(Language::of_path).or(lang)
-}
-
 /// What a new set's first scene starts as: a starter score in its language.
 fn new_set_starter(language: Language) -> crate::scenes::Starter<'static> {
     let text = match language {
@@ -534,6 +527,16 @@ fn new_set_starter(language: Language) -> crate::scenes::Starter<'static> {
         Language::Tidal => DEFAULT_TIDAL_SCORE,
     };
     crate::scenes::Starter { text, language }
+}
+
+/// What a set opened at `path` starts as, when the path is new: a starter
+/// score in the language of a score file's extension, else in `language`.
+/// A score file is in its own language whatever `--lang` and Settings say.
+fn starter_at(
+    path: Option<&std::path::Path>,
+    language: Language,
+) -> crate::scenes::Starter<'static> {
+    new_set_starter(path.and_then(Language::of_path).unwrap_or(language))
 }
 
 /// The set a launch opens: the path named on the command line; else the
@@ -604,8 +607,10 @@ fn run_once(mut options: StudioOptions) -> Result<Session, RuntimeError> {
         .score_websocket_access
         .enable_refused_tracking();
     let prefs = StudioPrefs::load();
-    options.lang = launch_language(options.path.as_deref(), options.lang);
-    let starter = new_set_starter(default_language(options.lang, &prefs.ui_settings()));
+    let starter = starter_at(
+        options.path.as_deref(),
+        default_language(options.lang, &prefs.ui_settings()),
+    );
     let scenes =
         open_startup_set(options.path.as_deref(), &prefs, starter).map_err(
             |error| match error {

@@ -1233,7 +1233,7 @@ impl App {
             self.import_strudel_set(path);
             return;
         }
-        let starter = self.starter_score();
+        let starter = starter_at(Some(path), self.default_language());
         match SceneSet::open(path, starter) {
             Ok(set) => {
                 self.close_set_prompt();
@@ -3494,8 +3494,8 @@ mod tests {
         }
 
         /// A new score named on the command line starts as a starter score
-        /// in the language of its extension, as `--lang` would make it, and
-        /// whatever `--lang` and Settings say.
+        /// in the language of its extension, whatever `--lang` and Settings
+        /// say.
         #[test]
         fn a_new_score_named_at_launch_starts_in_its_own_language() {
             let directory = tempfile::tempdir().expect("temp dir");
@@ -3505,9 +3505,8 @@ mod tests {
                     let path = directory
                         .path()
                         .join(format!("beat {lang:?}.{}", language.extension()));
-                    let lang = launch_language(Some(&path), lang);
-                    assert_eq!(lang, Some(language));
-                    let starter = new_set_starter(default_language(lang, &prefs.ui_settings()));
+                    let starter =
+                        starter_at(Some(&path), default_language(lang, &prefs.ui_settings()));
                     let set = open_startup_set(Some(&path), &prefs, starter).expect("the score");
                     assert_eq!(set.current().language(), language);
                     assert_eq!(
