@@ -960,11 +960,15 @@ impl App {
             return;
         };
         let (preview, document) = self.install_mark(&pending);
-        let language = self
-            .scenes
-            .get(pending.scene)
-            .map(|scene| scene.language())
-            .unwrap_or_default();
+        // A snippet preview is Strudel text, alone or over a Strudel score.
+        let language = if preview {
+            Language::Strudel
+        } else {
+            self.scenes
+                .get(pending.scene)
+                .map(|scene| scene.language())
+                .unwrap_or_default()
+        };
         let send_result = if preview {
             self.worker.try_evaluate_snippet_preview(
                 pending.request_id,
