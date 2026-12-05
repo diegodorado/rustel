@@ -1670,7 +1670,9 @@ impl SceneSet {
                 }
             })
             .collect();
-        files.sort_by_key(|file| file.name.to_lowercase());
+        // Two scores of one name in two languages sort by their extension,
+        // whatever order the folder lists them in.
+        files.sort_by_cached_key(|file| (file.name.to_lowercase(), file.file.to_lowercase()));
         files
     }
 
