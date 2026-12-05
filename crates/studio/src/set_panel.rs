@@ -1508,7 +1508,7 @@ mod tests {
             .lines
             .iter()
             .position(|line| match line {
-                SetLine::File(index) => panel.files[*index].name == "spare",
+                SetLine::File(index) => panel.files[*index].path.ends_with("spare.tidal"),
                 _ => false,
             })
             .expect("spare is listed");
