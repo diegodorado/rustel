@@ -154,13 +154,13 @@ impl Scene {
         }
     }
 
-    /// A tape opened to replay rather than a score.
     /// The language of the scene's text, from its file's extension. A file
     /// with another extension, such as a prebake's, is Strudel.
     pub fn language(&self) -> Language {
         Language::of_path(&self.path).unwrap_or_default()
     }
 
+    /// A tape opened to replay rather than a score.
     pub fn is_replay(&self) -> bool {
         matches!(self.kind, SceneKind::Replay)
     }
