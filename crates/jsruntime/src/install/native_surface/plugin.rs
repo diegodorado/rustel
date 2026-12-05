@@ -134,7 +134,10 @@ fn install_plugin<'js>(
         // A pattern of names would choose a plugin per note, but a plugin
         // is set up once, when the score is built.
         let forms = if !args.0.is_empty() {
-            format!(" A pattern of names cannot choose one: write one name, as .{call}(\"ott\").")
+            format!(
+                " A pattern of names cannot choose one: write one name, as .{call}(\"ott\"). \
+                 A name with a space in a variable takes single quotes: 'serum 2'."
+            )
         } else {
             String::new()
         };
@@ -637,6 +640,14 @@ mod tests {
             .expect_err("a pattern of names is no plugin name");
         assert!(error.contains("A pattern of names"), "{error}");
         assert!(error.contains(".vst(\"ott\")"), "{error}");
+        // Double quotes split a name with a space into two words.
+        let error = runtime
+            .evaluate_score(
+                r#"const synth = "serum 2"; note("c3").vsti(synth)"#,
+                &TranspileOptions::default(),
+            )
+            .expect_err("two words are no plugin name");
+        assert!(error.contains("single quotes: 'serum 2'"), "{error}");
     }
 
     /// Mondo passes every argument as a pattern, so a plugin name arrives
