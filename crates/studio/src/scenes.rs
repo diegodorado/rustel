@@ -1962,7 +1962,7 @@ impl SceneSet {
 
     /// Whether the folder holds a score file named `name`, in any language:
     /// a name is one score's, whatever it is written in.
-    fn file_named(&self, name: &str) -> bool {
+    pub(crate) fn file_named(&self, name: &str) -> bool {
         Language::ALL.into_iter().any(|language| {
             self.directory
                 .join(format!("{name}.{}", language.extension()))

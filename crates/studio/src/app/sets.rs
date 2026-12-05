@@ -1290,7 +1290,8 @@ impl App {
     /// skipped and counted, so the same file twice brings nothing the
     /// second time and says so. A name that holds other code goes on to
     /// `name 2`, `name 3` and so on, the way the folder import keeps two
-    /// names apart, and nothing is overwritten.
+    /// names apart, and nothing is overwritten. So does a name a score in
+    /// another language holds: a name is one score's.
     fn import_strudel_into_current(&mut self, path: &std::path::Path) {
         let report = |app: &mut Self, error: String| {
             if let Some((_, picker)) = app.set_prompt.as_mut() {
@@ -1323,17 +1324,19 @@ impl App {
                     .exists()
                     .then(|| std::fs::read_to_string(file).is_ok_and(|text| text == *code)),
             };
-            let mut file = directory.join(format!("{name}.{}", Language::Strudel.extension()));
+            let mut numbered: Option<String> = None;
             let mut suffix = 2;
-            let held = loop {
+            let (file, held) = loop {
+                let stem = numbered.as_deref().unwrap_or(name);
+                let file = directory.join(format!("{stem}.{}", Language::Strudel.extension()));
                 match holds(&file) {
-                    Some(false) => {
-                        file = directory
-                            .join(format!("{name} {suffix}.{}", Language::Strudel.extension()));
-                        suffix += 1;
-                    }
-                    held => break held,
+                    Some(false) => {}
+                    // A score in another language holds the name.
+                    None if self.scenes.file_named(stem) => {}
+                    held => break (file, held),
                 }
+                numbered = Some(format!("{name} {suffix}"));
+                suffix += 1;
             };
             if held == Some(true) {
                 skipped += 1;
@@ -2884,6 +2887,14 @@ mod tests {
                 read("night drive 2"),
                 "// @title night drive\n$: s(\"bd*2\")"
             );
+
+            std::fs::write(home.join("dawn.mondo"), "s [bd]").expect("a Mondo score");
+            import(
+                &mut app,
+                r#"{ "kZ4_hT9pQw2x": { "code": "// @title dawn\n$: s(\"bd\")", "created_at": 10 } }"#,
+            );
+            assert_eq!(read("dawn 2"), "// @title dawn\n$: s(\"bd\")");
+            assert!(!home.join("dawn.strudel").exists());
         }
 
         /// A Strudel pattern export gives its patterns, or says what it is
