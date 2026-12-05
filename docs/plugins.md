@@ -31,7 +31,7 @@ for each one. A key is a word, and a value is a pattern, as in a Strudel score:
 
 ```js
 mondo`s [bd sd] # vst ott depth 0.6 time [0.2 0.8]`
-mondo`vsti "serum 2" preset "Dark Bass" # note [c2 eb2]`
+mondo`note [c2 eb2] # vsti "serum 2" preset "Dark Bass"`
 ```
 
 The default build and the release binaries include plugin support. A build
