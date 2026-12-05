@@ -736,7 +736,10 @@ impl Session {
             self.lanes.is_unlabeled_clean() || self.lanes.is_single_unlabeled_clean();
         #[cfg(not(feature = "vst"))]
         let unlabeled_clean = true;
-        if self.score_engine == Some(ScoreEngine::Native)
+        // Only a Strudel text is the native score's: the same text in another
+        // language is read again.
+        if language == Language::Strudel
+            && self.score_engine == Some(ScoreEngine::Native)
             && live_numbers_slice.is_empty()
             && seed.is_none()
             && same_vst_state

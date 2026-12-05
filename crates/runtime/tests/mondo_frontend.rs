@@ -177,3 +177,16 @@ fn a_mondo_score_is_one_mondo_program() {
         "expected editor marks on every sound, got {marked:?}"
     );
 }
+
+/// A text that plays as Strudel is read again when its language changes.
+#[test]
+fn a_text_is_read_again_when_its_language_changes() {
+    let mut session = Session::new().expect("session");
+    let text = "s(\"bd sd\")";
+    session
+        .evaluate_as(text, Language::Strudel)
+        .expect("the Strudel score");
+    session
+        .evaluate_as(text, Language::Mondo)
+        .expect_err("the text is not a Mondo program");
+}
