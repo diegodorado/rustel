@@ -694,17 +694,6 @@ fn holds_controls(value: &rquickjs::Value<'_>) -> rquickjs::Result<bool> {
     Ok(note.is_object() && !note.is_array() && !note.is_function() && !note.is_string())
 }
 
-/// The text a value holds: a string, or a pattern of one string.
-fn text_of(value: &rquickjs::Value<'_>) -> Option<String> {
-    match value.as_string() {
-        Some(text) => text.to_string().ok(),
-        None => match unwrap_pattern(value)?.0.as_pure()? {
-            Value::Str(text) => Some(text.as_str().to_owned()),
-            _ => None,
-        },
-    }
-}
-
 /// A bare word naming a plugin or one of its parameters, as `delay` in
 /// `vst delay` or `room` in `vst verb room 0.5`: it is text, though Strudel
 /// has a function of the same name, unless a local `let` or `fn` variable

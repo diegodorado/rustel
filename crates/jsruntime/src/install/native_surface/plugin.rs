@@ -122,14 +122,11 @@ fn install_plugin<'js>(
 ) -> NativeResult<'js> {
     // The name is text, or a pattern of one text that never changes: Mondo
     // passes its arguments as patterns, and so does a double-quoted string.
-    let name = args.0.first().and_then(|name| match name.as_string() {
-        Some(text) => text.to_string().ok(),
-        None => match unwrap_pattern(name)?.0.as_pure()? {
-            Value::Str(text) => Some(text.as_str().to_owned()),
-            _ => None,
-        },
-    });
-    let name = name.filter(|name| !name.trim().is_empty());
+    let name = args
+        .0
+        .first()
+        .and_then(text_of)
+        .filter(|name| !name.trim().is_empty());
     let Some(name) = name else {
         // A pattern of names would choose a plugin per note, but a plugin
         // is set up once, when the score is built.
