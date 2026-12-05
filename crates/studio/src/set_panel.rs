@@ -22,6 +22,7 @@ use super::metadata::ScoreMeta;
 use super::scenes::{SceneId, SceneSet, SetFile};
 use super::theme::Theme;
 use rustel_runtime::product;
+use rustel_transpiler::Language;
 
 /// Default, minimum and maximum column widths, including the rule.
 pub const SIDEBAR_WIDTH: u16 = 40;
@@ -347,43 +348,45 @@ impl SetPanel {
     }
 
     /// The selected line's details, as the panel's foot shows them: one
-    /// row each. A score's name, where it stands on the strip, what its
+    /// row each. A score's name, its language and where it stands on the
+    /// strip, what its
     /// leading comments say about it, and when the file was last saved;
     /// a tape's name and recording time; the sessions fold's count. The
     /// block follows the selection with no key of its own.
     pub fn detail_rows(&self) -> Vec<String> {
         match self.selected_line() {
-            Some(SetLine::File(index)) => {
-                self.files
-                    .get(index)
-                    .map(|file| {
-                        let mut rows = vec![file.name.clone()];
-                        let mut state = match file.strip {
-                            Some(strip) => format!("open · strip {strip}"),
-                            None => "not open".to_owned(),
-                        };
-                        if file.current {
-                            state.push_str(" · on screen");
-                        }
-                        if file.empty {
-                            state.push_str(" · empty");
-                        }
-                        if file.dirty {
-                            state.push_str(" · unsaved");
-                        }
-                        rows.push(state);
-                        rows.extend(
-                            file.meta.fields().iter().map(|(key, value)| {
-                                format!("@{key} {value}").trim_end().to_owned()
-                            }),
-                        );
-                        if let Some(saved) = &file.saved {
-                            rows.push(format!("saved {saved}"));
-                        }
-                        rows
-                    })
-                    .unwrap_or_default()
-            }
+            Some(SetLine::File(index)) => self
+                .files
+                .get(index)
+                .map(|file| {
+                    let mut rows = vec![file.name.clone()];
+                    let language = Language::of_path(&file.path).unwrap_or_default();
+                    let mut state = match file.strip {
+                        Some(strip) => format!("{} · open · strip {strip}", language.extension()),
+                        None => format!("{} · not open", language.extension()),
+                    };
+                    if file.current {
+                        state.push_str(" · on screen");
+                    }
+                    if file.empty {
+                        state.push_str(" · empty");
+                    }
+                    if file.dirty {
+                        state.push_str(" · unsaved");
+                    }
+                    rows.push(state);
+                    rows.extend(
+                        file.meta
+                            .fields()
+                            .iter()
+                            .map(|(key, value)| format!("@{key} {value}").trim_end().to_owned()),
+                    );
+                    if let Some(saved) = &file.saved {
+                        rows.push(format!("saved {saved}"));
+                    }
+                    rows
+                })
+                .unwrap_or_default(),
             Some(SetLine::Tape(index)) => self
                 .tapes
                 .get(index)
@@ -952,14 +955,7 @@ impl ratatui::widgets::Widget for SetPanelView<'_> {
                         Some(number) => format!("{number:>2}"),
                         None => " ·".to_owned(),
                     };
-                    let mut notes = String::new();
-                    if file.empty {
-                        notes.push(' ');
-                        notes.push_str(crate::terminal::symbol("○"));
-                    }
-                    if file.dirty {
-                        notes.push_str(" ●");
-                    }
+                    let notes = if file.dirty { " ●" } else { "" };
                     let room = width.saturating_sub(5 + notes.chars().count());
                     let name: String = file.name.chars().take(room).collect();
                     let style = if file.current {
@@ -1486,7 +1482,7 @@ mod tests {
     }
 
     /// The details block at the foot carries the selected score's name,
-    /// its @fields and its saved time, with no key to open: it follows
+    /// its language, its @fields and its saved time, with no key to open: it follows
     /// the selection. The fold says its count, a tape its recording
     /// time, and long detail is cut with a count of what did not fit.
     #[test]
@@ -1494,8 +1490,8 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let mut set = set_in(directory.path());
         std::fs::write(
-            directory.path().join("spare.strudel"),
-            "/*\n@title night drive\n@by you\n*/\n$: s(\"bd\")\n",
+            directory.path().join("spare.tidal"),
+            "-- @title night drive\n-- @by you\nd1 $ s \"bd\"\n",
         )
         .unwrap();
         set.select(2);
@@ -1512,7 +1508,7 @@ mod tests {
             .lines
             .iter()
             .position(|line| match line {
-                SetLine::File(index) => panel.files[*index].name == "spare",
+                SetLine::File(index) => panel.files[*index].path.ends_with("spare.tidal"),
                 _ => false,
             })
             .expect("spare is listed");
@@ -1520,7 +1516,7 @@ mod tests {
         let rows = panel.detail_rows();
         assert_eq!(
             rows[..4],
-            ["spare", "not open", "@title night drive", "@by you"]
+            ["spare", "tidal · not open", "@title night drive", "@by you"]
         );
         assert!(
             rows[4].starts_with("saved "),
@@ -1573,7 +1569,10 @@ mod tests {
         assert_eq!(rows[0], file.name);
         assert_eq!(
             rows[1],
-            format!("open · strip {} · on screen · unsaved", file.strip.unwrap())
+            format!(
+                "strudel · open · strip {} · on screen · unsaved",
+                file.strip.unwrap()
+            )
         );
     }
 
@@ -1613,7 +1612,7 @@ mod tests {
             rows[..5],
             [
                 "tagged",
-                "not open",
+                "strudel · not open",
                 "@title many tags",
                 "@tag one",
                 "@tag two"

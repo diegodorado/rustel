@@ -4094,7 +4094,7 @@ mod tests {
         session.set_next_takeover_time(0.25);
         session.start_next_from_zero();
         session
-            .reload_at("s(\"heldsample\")", false, 0.0)
+            .reload_at("s(\"heldsample\")", Language::Strudel, 0.0)
             .expect("native sound replacement");
         let after = session.generation();
         assert_eq!(after, rewinding + 1);
@@ -4185,7 +4185,7 @@ mod tests {
         session.set_next_takeover_time(0.25);
         session.start_next_from_zero();
         session
-            .reload_at("s(\"sine\")", false, 0.0)
+            .reload_at("s(\"sine\")", Language::Strudel, 0.0)
             .expect("native synth replacement");
         let batch = match session.schedule_audio_live_at(
             2.0,
@@ -4222,7 +4222,7 @@ mod tests {
         session.set_next_takeover_time(0.25);
         session.start_next_from_zero();
         session
-            .reload_at("s(\"[heldsample, sine]\")", false, 0.0)
+            .reload_at("s(\"[heldsample, sine]\")", Language::Strudel, 0.0)
             .expect("native sound replacement");
         let after = session.generation();
         producer.arm_replacement(rewinding, after);
@@ -4292,7 +4292,7 @@ mod tests {
         session.set_next_takeover_time(0.25);
         session.start_next_from_zero();
         session
-            .reload_at("s(\"heldsample\")", false, 0.0)
+            .reload_at("s(\"heldsample\")", Language::Strudel, 0.0)
             .expect("native sound replacement");
         let after = session.generation();
         producer.arm_replacement(rewinding, after);
@@ -4372,7 +4372,7 @@ mod tests {
         let rewinding = session.generation();
         session.start_next_from_zero();
         session
-            .reload_at("s(\"heldsample*4\")", false, 0.0)
+            .reload_at("s(\"heldsample*4\")", Language::Strudel, 0.0)
             .expect("native sound replacement");
         let after = session.generation();
         producer.arm_replacement(rewinding, after);
@@ -4544,7 +4544,7 @@ mod tests {
             }
             session.start_next_from_zero();
             session
-                .reload_at("s(\"sine\")", false, 0.0)
+                .reload_at("s(\"sine\")", Language::Strudel, 0.0)
                 .expect("native sound replacement");
             let after = session.generation();
             producer.arm_replacement(rewinding, after);
@@ -4607,7 +4607,11 @@ mod tests {
         session.set_next_takeover_time(0.25);
         session.start_next_from_zero();
         session
-            .reload_at("s(\"<unknown-test-sample heldsample>\")", false, 0.0)
+            .reload_at(
+                "s(\"<unknown-test-sample heldsample>\")",
+                Language::Strudel,
+                0.0,
+            )
             .expect("native sound replacement");
         let after = session.generation();
         producer.arm_replacement(rewinding, after);
@@ -4826,7 +4830,9 @@ mod tests {
         // copy yet, and its plugin gives the latency of its preset.
         window(&mut session, 1.9, RATE, steady);
         let added = format!("{delayed}\n{}", lane("e3 e3 e3 e3 ~ e3 ~@474"));
-        session.reload_at(&added, false, 2.989).expect("the edit");
+        session
+            .reload_at(&added, Language::Strudel, 2.989)
+            .expect("the edit");
         assert_eq!(
             session.take_requery_takeover_time(),
             Some(2.989 + 0.01 + 0.01)
@@ -4845,7 +4851,9 @@ mod tests {
         // 3.51 s, frame 168 480. Each downbeat starts 480 frames before
         // cycle zero, also with no room for its lead.
         session.start_next_from_zero();
-        session.reload_at(&added, false, 3.5).expect("the rewind");
+        session
+            .reload_at(&added, Language::Strudel, 3.5)
+            .expect("the rewind");
         let rewind = window(&mut session, 3.5, RATE, replacement);
         let downbeat = |(start, lead): &(u64, u32)| start + u64::from(*lead) == 168_480;
         let downbeats = starts(&rewind.events).into_iter().filter(downbeat);
@@ -4988,7 +4996,9 @@ mod tests {
                     let rewinding = session.generation();
                     session.start_next_from_zero();
                     let now = device.clock_seconds() - behind;
-                    session.reload_at(score, false, now).expect("the rewind");
+                    session
+                        .reload_at(score, Language::Strudel, now)
+                        .expect("the rewind");
                     producer.arm_replacement(rewinding, session.generation());
                 }
                 producer

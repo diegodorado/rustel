@@ -3,14 +3,14 @@
 #[test]
 fn a_midi_latency_option_is_noted_as_ignored() {
     let source = "$: note(\"c a\").midi('IAC', { latencyMs: 34, isController: false })\n";
-    let diagnostics = super::lint(source, false, None);
+    let diagnostics = super::lint(source, Language::Strudel, None);
     let note = diagnostics
         .iter()
         .find(|diagnostic| diagnostic.message.contains("latencyMs"))
         .expect("the option is noted");
     assert_eq!(note.level, super::Level::Note);
     assert_eq!(&source[note.from..note.to], "latencyMs");
-    let plain = super::lint("$: note(\"c a\").midi('IAC')\n", false, None);
+    let plain = super::lint("$: note(\"c a\").midi('IAC')\n", Language::Strudel, None);
     assert!(
         plain
             .iter()
@@ -30,7 +30,7 @@ fn oscillator_property_on_a_pattern_is_a_value_error() {
             format!("$: note(\"c e g\").slow(2).{signal}"),
             format!("stack(note(\"c\")).{signal}()"),
         ] {
-            let findings = lint(&source, false, None);
+            let findings = lint(&source, Language::Strudel, None);
             let finding = findings
                 .iter()
                 .find(|finding| finding.message.contains("is not a pattern method"))
@@ -49,7 +49,7 @@ fn oscillator_property_on_a_pattern_is_a_value_error() {
 #[test]
 fn a_global_value_read_off_a_pattern_is_a_value_error() {
     let source = "note(\"c e g\").cosine";
-    let findings = lint(source, false, None);
+    let findings = lint(source, Language::Strudel, None);
     let finding = findings
         .iter()
         .find(|finding| finding.message.contains("is not a pattern method"))
@@ -62,7 +62,7 @@ fn a_global_value_read_off_a_pattern_is_a_value_error() {
 fn a_method_the_score_registers_is_not_read_as_a_value() {
     let source = "register('saw', (pat) => pat)\nnote(\"c\").saw()";
     assert!(
-        lint(source, false, None)
+        lint(source, Language::Strudel, None)
             .iter()
             .all(|finding| !finding.message.contains("is not a pattern method")),
         "false finding for {source}"
@@ -72,7 +72,7 @@ fn a_method_the_score_registers_is_not_read_as_a_value() {
 #[test]
 fn a_patterns_own_query_is_a_known_method() {
     let source = "new Pattern(state => pure('x').query(state)).take(2)";
-    let findings = lint(source, false, None);
+    let findings = lint(source, Language::Strudel, None);
     assert!(findings.is_empty(), "{findings:?}");
 }
 
@@ -87,7 +87,7 @@ fn oscillator_property_check_leaves_other_javascript_properties_alone() {
         "note('c').s('sine')",
     ] {
         assert!(
-            lint(source, false, None)
+            lint(source, Language::Strudel, None)
                 .iter()
                 .all(|finding| !finding.message.contains("is not a pattern method")),
             "false oscillator finding for {source}"
@@ -98,7 +98,7 @@ fn oscillator_property_check_leaves_other_javascript_properties_alone() {
 #[test]
 fn oscillator_property_check_respects_the_shadowed_call_scope() {
     let source = "{ const note = () => ({ sine: 1 }); note().sine; }\nnote('c').sine";
-    let oscillator_findings = lint(source, false, None)
+    let oscillator_findings = lint(source, Language::Strudel, None)
         .into_iter()
         .filter(|finding| finding.message.contains("is not a pattern method"))
         .collect::<Vec<_>>();
@@ -109,7 +109,7 @@ fn oscillator_property_check_respects_the_shadowed_call_scope() {
 #[test]
 fn single_quoted_pattern_constructor_names_are_checked() {
     let source = "chord('am7').voicing()";
-    let findings = lint(source, false, None);
+    let findings = lint(source, Language::Strudel, None);
     assert!(
         findings
             .iter()
@@ -122,26 +122,34 @@ fn single_quoted_pattern_constructor_names_are_checked() {
 #[test]
 fn a_score_may_call_what_the_setup_defined() {
     let score = "$: liveHelper().fromSetup()";
-    let bare = lint(score, false, None);
+    let bare = lint(score, Language::Strudel, None);
     assert!(
         bare.iter()
             .any(|finding| finding.message.contains("unknown function `liveHelper`")),
         "without the setup's names this really is unknown: {bare:?}"
     );
-    assert!(rejection(score, false, None).is_some());
+    assert!(rejection(score, Language::Strudel, None).is_some());
 
     let context = LintContext::from_setup_sources([
         "globalThis.liveHelper = () => note('c')\nregister('fromSetup', (pat) => pat)",
     ]);
     assert!(context.setup_names.iter().any(|name| name == "liveHelper"));
     assert!(
-        lint_with(score, false, None, &context).is_empty(),
+        lint_with(score, Language::Strudel, None, &context).is_empty(),
         "the setup's names were not taken: {:?}",
-        lint_with(score, false, None, &context)
+        lint_with(score, Language::Strudel, None, &context)
     );
-    assert!(rejection_with(score, false, None, &context).is_none());
+    assert!(rejection_with(score, Language::Strudel, None, &context).is_none());
     // register() also installs a raw `_name`, and the checker keeps it.
-    assert!(lint_with("$: s(\"bd\")._fromSetup(1)", false, None, &context).is_empty());
+    assert!(
+        lint_with(
+            "$: s(\"bd\")._fromSetup(1)",
+            Language::Strudel,
+            None,
+            &context
+        )
+        .is_empty()
+    );
 }
 
 /// A setup whose names cannot be read suppresses unknown checks only for
@@ -154,13 +162,24 @@ fn a_setup_with_names_it_cannot_read_scopes_dynamic_checks_by_namespace() {
     assert!(globals_only.setup_has_dynamic_globals);
     assert!(!globals_only.setup_has_dynamic_methods);
     assert!(
-        lint_with("$: wobblez(s(\"bd\"))", false, None, &globals_only).is_empty(),
+        lint_with(
+            "$: wobblez(s(\"bd\"))",
+            Language::Strudel,
+            None,
+            &globals_only
+        )
+        .is_empty(),
         "a dynamic global call was refused against a setup writing globals"
     );
     assert!(
-        lint_with("$: s(\"bd\").wobblez(2)", false, None, &globals_only)
-            .iter()
-            .any(|finding| finding.message.contains("unknown function `wobblez`")),
+        lint_with(
+            "$: s(\"bd\").wobblez(2)",
+            Language::Strudel,
+            None,
+            &globals_only
+        )
+        .iter()
+        .any(|finding| finding.message.contains("unknown function `wobblez`")),
         "dynamic globals hid an unknown pattern method"
     );
 
@@ -168,11 +187,25 @@ fn a_setup_with_names_it_cannot_read_scopes_dynamic_checks_by_namespace() {
     assert!(dynamic_register.setup_has_dynamic_globals);
     assert!(dynamic_register.setup_has_dynamic_methods);
     assert!(
-        lint_with("$: s(\"bd\").wobblez(2)", false, None, &dynamic_register).is_empty(),
+        lint_with(
+            "$: s(\"bd\").wobblez(2)",
+            Language::Strudel,
+            None,
+            &dynamic_register
+        )
+        .is_empty(),
         "a call was refused against a dynamic register() setup"
     );
     // A real syntax error is still a real syntax error.
-    assert!(!lint_with("$: s(\"bd [hh\")", false, None, &dynamic_register).is_empty());
+    assert!(
+        !lint_with(
+            "$: s(\"bd [hh\")",
+            Language::Strudel,
+            None,
+            &dynamic_register
+        )
+        .is_empty()
+    );
 }
 
 /// A computed global write inside a prebake creates names for later scores
@@ -183,7 +216,7 @@ fn a_prebake_with_computed_writes_still_catches_unknown_functions() {
     let after_write = "function add(name) { window[name + 's'] = () => s(name); }\n\
                        add('kick');\n\
                        missingHelper();\n";
-    let findings = lint_with(after_write, false, None, &setup);
+    let findings = lint_with(after_write, Language::Strudel, None, &setup);
     assert!(
         findings
             .iter()
@@ -194,7 +227,7 @@ fn a_prebake_with_computed_writes_still_catches_unknown_functions() {
     let before_write = "missingHelper();\n\
                         function add(name) { window[name + 's'] = () => s(name); }\n";
     assert!(
-        lint_with(before_write, false, None, &setup)
+        lint_with(before_write, Language::Strudel, None, &setup)
             .iter()
             .any(|finding| finding.message.contains("unknown function `missingHelper`")),
         "computed write hid earlier unknown function in prebake"
@@ -203,7 +236,7 @@ fn a_prebake_with_computed_writes_still_catches_unknown_functions() {
     let with_import = "missingBefore();\n\
                        await import('https://example.com/lib.js');\n\
                        fromImport();\n";
-    let import_findings = lint_with(with_import, false, None, &setup);
+    let import_findings = lint_with(with_import, Language::Strudel, None, &setup);
     assert!(
         import_findings
             .iter()
@@ -231,9 +264,17 @@ fn an_evaluated_setup_exposes_runtime_names_and_catches_typos() {
         session.defined_setup_names().iter().cloned(),
         [setup_v1],
     );
-    assert!(lint_with("$: stack(kicks(), hats())", false, None, &context_v1).is_empty());
     assert!(
-        lint_with("$: kickss()", false, None, &context_v1)
+        lint_with(
+            "$: stack(kicks(), hats())",
+            Language::Strudel,
+            None,
+            &context_v1
+        )
+        .is_empty()
+    );
+    assert!(
+        lint_with("$: kickss()", Language::Strudel, None, &context_v1)
             .iter()
             .any(|finding| finding.message.contains("unknown function `kickss`")),
         "typo slipped past evaluated setup"
@@ -248,9 +289,17 @@ fn an_evaluated_setup_exposes_runtime_names_and_catches_typos() {
         session.defined_setup_names().iter().cloned(),
         [setup_v2],
     );
-    assert!(lint_with("$: stack(kicks(), snares())", false, None, &context_v2).is_empty());
     assert!(
-        lint_with("$: hats()", false, None, &context_v2)
+        lint_with(
+            "$: stack(kicks(), snares())",
+            Language::Strudel,
+            None,
+            &context_v2
+        )
+        .is_empty()
+    );
+    assert!(
+        lint_with("$: hats()", Language::Strudel, None, &context_v2)
             .iter()
             .any(|finding| finding.message.contains("unknown function `hats`")),
         "removed dynamic name was still accepted after setup edit"
@@ -287,7 +336,7 @@ fn strudel_compat_surface_passes_lint() {
         "$: getPerformanceTimeSeconds()",
         "$: s('bd')\neach(x => x.fast(2))",
     ] {
-        let findings = lint(score, false, None);
+        let findings = lint(score, Language::Strudel, None);
         assert!(
             findings.is_empty(),
             "unexpected lint finding for `{score}`: {findings:?}"
@@ -300,7 +349,7 @@ fn strudel_compat_surface_passes_lint() {
 fn what_a_prebake_may_not_do_is_refused_in_the_engines_own_words() {
     let source = "setcps(1)\nsetCpm(120)\nmidin('IAC')\nglobalThis.h = 1\n";
     let setup = LintContext::default().as_setup();
-    let findings = lint_with(source, false, None, &setup);
+    let findings = lint_with(source, Language::Strudel, None, &setup);
 
     let refused = findings
         .iter()
@@ -321,7 +370,7 @@ fn what_a_prebake_may_not_do_is_refused_in_the_engines_own_words() {
             .contains(rustel_jsruntime::MIDI_INPUT_SCOPE_POLICY)
     );
     assert_eq!(
-        rejection_with(source, false, None, &setup).as_deref(),
+        rejection_with(source, Language::Strudel, None, &setup).as_deref(),
         Some(
             format!(
                 "line 1: `setcps` cannot run in a prebake - {}",
@@ -333,7 +382,7 @@ fn what_a_prebake_may_not_do_is_refused_in_the_engines_own_words() {
 
     // A score may do all of it.
     assert!(
-        lint(source, false, None)
+        lint(source, Language::Strudel, None)
             .iter()
             .all(|finding| !finding.message.contains("cannot run in a prebake")),
         "a score was held to the setup rules"
@@ -353,7 +402,7 @@ fn a_mentioned_name_is_not_a_refused_call() {
         "globalThis.tempo = setcps\n",
     ] {
         assert!(
-            lint_with(source, false, None, &setup)
+            lint_with(source, Language::Strudel, None, &setup)
                 .iter()
                 .all(|finding| !finding.message.contains("cannot run in a prebake")),
             "a mention was read as a call: {source}"
@@ -385,7 +434,7 @@ fn a_prebake_helper_that_wraps_a_refused_call_is_not_refused() {
         "window.bpm = b => setcpm(b / 4)\nbpm(128)\n",
     ] {
         assert!(
-            lint_with(source, false, None, &setup)
+            lint_with(source, Language::Strudel, None, &setup)
                 .iter()
                 .all(|finding| !finding.message.contains("cannot run in a prebake")),
             "a helper a setup only defines was read as its call: {source}"
@@ -394,7 +443,7 @@ fn a_prebake_helper_that_wraps_a_refused_call_is_not_refused() {
     // A call the file makes itself, in the words the file writes it.
     for source in ["(() => setcps(1))()\n", "setcps(1)\n"] {
         assert!(
-            lint_with(source, false, None, &setup)
+            lint_with(source, Language::Strudel, None, &setup)
                 .iter()
                 .any(|finding| finding.message.contains("cannot run in a prebake")),
             "a call the setup itself makes went unseen: {source}"
@@ -408,7 +457,7 @@ fn a_prebake_helper_that_wraps_a_refused_call_is_not_refused() {
 fn replacing_an_engine_name_is_a_hint_not_a_problem() {
     let setup = LintContext::default().as_setup();
     let source = "window.note = (p) => p";
-    let findings = lint_with(source, false, None, &setup);
+    let findings = lint_with(source, Language::Strudel, None, &setup);
     assert_eq!(findings.len(), 1, "{findings:?}");
     assert_eq!(findings[0].level, Level::Note);
     assert_eq!(&source[findings[0].from..findings[0].to], "note");
@@ -420,7 +469,7 @@ fn replacing_an_engine_name_is_a_hint_not_a_problem() {
         findings[0].message
     );
     assert!(
-        rejection_with(source, false, None, &setup).is_none(),
+        rejection_with(source, Language::Strudel, None, &setup).is_none(),
         "a hint refused a prebake"
     );
 
@@ -432,17 +481,25 @@ fn replacing_an_engine_name_is_a_hint_not_a_problem() {
         "Object.assign(globalThis, { note: (p) => p })",
         "Object.defineProperty(window, 'hush', { value: 1 })",
     ] {
-        let findings = lint_with(source, false, None, &setup);
+        let findings = lint_with(source, Language::Strudel, None, &setup);
         assert_eq!(findings.len(), 1, "{source}: {findings:?}");
         assert_eq!(findings[0].level, Level::Note, "{source}: {findings:?}");
     }
 
     // A name the engine does not answer to is a plain definition, and a
     // score that writes an engine name is told what its turn replaces.
-    assert!(lint_with("globalThis.riff = () => note('c')", false, None, &setup).is_empty());
+    assert!(
+        lint_with(
+            "globalThis.riff = () => note('c')",
+            Language::Strudel,
+            None,
+            &setup
+        )
+        .is_empty()
+    );
     let findings = lint_with(
         "window.note = (p) => p",
-        false,
+        Language::Strudel,
         None,
         &LintContext::default(),
     );
@@ -457,31 +514,31 @@ fn a_top_level_declaration_in_a_prebake_is_a_note_not_a_refusal() {
     let source =
         "const helper = 1\nfunction f() {}\nglobalThis.f = f\nglobalThis.g = () => helper\n";
     let setup = LintContext::default().as_setup();
-    let findings = lint_with(source, false, None, &setup);
+    let findings = lint_with(source, Language::Strudel, None, &setup);
 
     assert_eq!(findings.len(), 1, "only the unshared one: {findings:?}");
     assert_eq!(findings[0].level, Level::Note);
     assert_eq!(&source[findings[0].from..findings[0].to], "helper");
     assert!(findings[0].message.contains("globalThis.helper"));
     assert!(
-        rejection_with(source, false, None, &setup).is_none(),
+        rejection_with(source, Language::Strudel, None, &setup).is_none(),
         "a note refused a prebake"
     );
     // The same text as a score says nothing of the kind.
-    assert!(lint(source, false, None).is_empty());
+    assert!(lint(source, Language::Strudel, None).is_empty());
 }
 
 #[test]
 fn a_reason_from_findings_already_in_hand_matches_the_one_that_checks_again() {
     let source = "$: s(\"bd\")\n$: n(\"0\").scale(\"C:nope\")";
     assert_eq!(
-        rejection_of(source, &lint(source, false, None)),
-        rejection(source, false, None)
+        rejection_of(source, &lint(source, Language::Strudel, None)),
+        rejection(source, Language::Strudel, None)
     );
 }
 
 fn check(source: &str) -> Vec<Diagnostic> {
-    lint(source, false, None)
+    lint(source, Language::Strudel, None)
 }
 
 /// A port that is not plugged in is worth saying, because nothing else
@@ -498,7 +555,7 @@ fn a_midi_port_this_machine_does_not_have_is_named() {
         midi_outputs: Some(vec!["IAC Driver Bus 1".to_owned()]),
         ..LintContext::default()
     };
-    let checked = |source: &str| lint_with(source, false, None, &context);
+    let checked = |source: &str| lint_with(source, Language::Strudel, None, &context);
 
     let found = checked("const keys = await midikeys('Bass Ststion II')\n");
     assert_eq!(found.len(), 1, "{found:?}");
@@ -551,7 +608,7 @@ fn a_midi_port_this_machine_does_not_have_is_named() {
     assert!(
         lint_with(
             "const k = await midikeys('anything at all')\n",
-            false,
+            Language::Strudel,
             None,
             &LintContext::default(),
         )
@@ -692,7 +749,11 @@ fn a_call_to_a_name_nothing_answers_to_is_a_finding_with_the_nearest_name() {
         diagnostics[1].message,
         "unknown function `gian` - did you mean `gain`?"
     );
-    assert!(rejection(source, false, None).unwrap().contains("lpff"));
+    assert!(
+        rejection(source, Language::Strudel, None)
+            .unwrap()
+            .contains("lpff")
+    );
 }
 
 #[test]
@@ -718,7 +779,15 @@ $: note("c").gain(local).sometimes(pat => pat.rev())
         .collect();
     assert_eq!(names, ["scopedValue", "absent", "missing", "arguments"]);
     let context = LintContext::from_setup_sources(["globalThis.customValue = 0.5"]);
-    assert!(lint_with("$: s('bd').gain(customValue)", false, None, &context).is_empty());
+    assert!(
+        lint_with(
+            "$: s('bd').gain(customValue)",
+            Language::Strudel,
+            None,
+            &context
+        )
+        .is_empty()
+    );
 }
 
 /// `log` is a method on a pattern. A bare `log(x)` inside a callback
@@ -737,7 +806,7 @@ fn a_pattern_method_used_as_a_free_function_is_a_finding() {
         "`log` is a pattern method - write `.log()`, not `log(…)`"
     );
     assert!(
-        rejection(source, false, None)
+        rejection(source, Language::Strudel, None)
             .unwrap()
             .contains("pattern method")
     );
@@ -848,7 +917,7 @@ fn a_pattern_method_on_a_filtervalues_param_is_a_finding() {
         "{}",
         diagnostics[0].message
     );
-    assert!(rejection(source, false, None).is_some());
+    assert!(rejection(source, Language::Strudel, None).is_some());
     let midi = r#"const keys = await midikeys('keyboard')
 $: keys(".5").filterValues(x => x.log()).s("hh:4")"#;
     assert!(
@@ -945,14 +1014,14 @@ fn score_level_register_names_are_valid_globals_methods_and_raw_methods() {
         $: flower(pure(1))._inspire('ab:major', 0.4, 2, 10, 4)
     "#;
     assert!(check(source).is_empty(), "{:?}", check(source));
-    assert!(rejection(source, false, None).is_none());
+    assert!(rejection(source, Language::Strudel, None).is_none());
 }
 
 #[test]
 fn register_aliases_publish_methods_without_hiding_typos() {
     let source = "const rg = register; rg('startFrom', (c, p) => p.filterWhen(x => x.gte(c))); note('c3').startFrom(8)";
     assert!(check(source).is_empty(), "{:?}", check(source));
-    assert!(rejection(source, false, None).is_none());
+    assert!(rejection(source, Language::Strudel, None).is_none());
     let typo = source.replace(".startFrom(8)", ".stratFrom(8)");
     assert!(
         check(&typo)
@@ -962,7 +1031,7 @@ fn register_aliases_publish_methods_without_hiding_typos() {
     let setup = LintContext::from_setup_sources([
         "const rg = register; rg('startFrom', (c, p) => p.filterWhen(x => x.gte(c)))",
     ]);
-    assert!(lint_with("note('c3').startFrom(8)", false, None, &setup).is_empty());
+    assert!(lint_with("note('c3').startFrom(8)", Language::Strudel, None, &setup).is_empty());
 }
 
 #[test]
@@ -1117,7 +1186,7 @@ fn the_scores_own_functions_and_javascripts_are_never_questioned() {
 #[test]
 fn a_clean_score_has_nothing_to_say() {
     assert!(check("$: s(\"bd hh\").lpf(800)\n$: note(\"c3 e3\")").is_empty());
-    assert!(lint("bd hh sd hh", true, None).is_empty());
+    assert!(lint("bd hh sd hh", Language::Mini, None).is_empty());
     assert!(check("").is_empty());
 }
 
@@ -1300,7 +1369,7 @@ fn a_chord_written_with_a_colon_is_two_words_and_refuses_nothing() {
     // The owner's score, which plays on strudel.cc.
     let owner = "$: note(\"c2 a2 eb2\")\n.chord(\"G:7b9\")\n.euclid(5,8)\n.fill(0.1)\n.lpenv(4).lpf(1000)\n._spiral({ steady: .96 }).color(\"blue\")";
     assert!(check(owner).is_empty(), "{:?}", check(owner));
-    assert!(rejection(owner, false, None).is_none());
+    assert!(rejection(owner, Language::Strudel, None).is_none());
 
     // The colon spares the word whatever follows it, since none of it
     // reaches a dictionary.
@@ -1316,7 +1385,7 @@ fn sound_names_are_judged_only_by_a_library_that_knows_its_banks() {
     // No library, or an empty one: nothing to say about `s("abcde")`.
     assert!(check("s(\"abcde\")").is_empty());
     let empty = SampleLibrary::empty();
-    assert!(lint("s(\"abcde\")", false, Some(&empty)).is_empty());
+    assert!(lint("s(\"abcde\")", Language::Strudel, Some(&empty)).is_empty());
 
     let library = SampleLibrary::empty();
     library
@@ -1325,7 +1394,7 @@ fn sound_names_are_judged_only_by_a_library_that_knows_its_banks() {
             None,
         )
         .expect("banks");
-    let checked = |source: &str| lint(source, false, Some(&library));
+    let checked = |source: &str| lint(source, Language::Strudel, Some(&library));
     // Under the bank, `hh` is the machine's own and `sine` is a synth,
     // whose dispatch reads the raw name no bank touches.
     assert!(checked("s(\"hh sine\").bank(\"RolandTR909\")").is_empty());
@@ -1383,7 +1452,7 @@ fn sound_names_are_judged_only_by_a_library_that_knows_its_banks() {
             None,
         )
         .expect("machines");
-    let machines = |source: &str| lint(source, false, Some(&machines));
+    let machines = |source: &str| lint(source, Language::Strudel, Some(&machines));
     // `ht` goes without on the Boss haps; the XR10 haps carry it.
     let diagnostics = machines("s(\"ht:0\").bank(\"BossDR110 AkaiXR10\")");
     assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
@@ -1427,7 +1496,7 @@ fn sound_names_are_judged_only_by_a_library_that_knows_its_banks() {
     // A bank the General MIDI names alone carry is a bank all the same:
     // the voice builds `gm_pad_halo` out of `halo` and `gm_pad`.
     let fonts = SampleLibrary::load_default().expect("default library");
-    let fonts = |source: &str| lint(source, false, Some(&fonts));
+    let fonts = |source: &str| lint(source, Language::Strudel, Some(&fonts));
     assert!(fonts("s(\"halo choir\").bank(\"gm_pad\")").is_empty());
     let diagnostics = fonts("s(\"halo\").bank(\"gm_pads\")");
     assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
@@ -1462,7 +1531,7 @@ fn a_scores_own_samples_are_judged_once_they_have_arrived() {
     library.note_samples_source_for_tests("github:me/mine");
     let diagnostics = lint(
         "samples('github:me/mine')\n$: s(\"bd b\")",
-        false,
+        Language::Strudel,
         Some(&library),
     );
     assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
@@ -1476,21 +1545,24 @@ fn a_scores_own_samples_are_judged_once_they_have_arrived() {
         "samples('github:me/other')\n$: s(\"b\")",
         "samples('github:me/mine' + '/kits')\n$: s(\"b\")",
     ] {
-        assert!(lint(score, false, Some(&library)).is_empty(), "{score}");
+        assert!(
+            lint(score, Language::Strudel, Some(&library)).is_empty(),
+            "{score}"
+        );
     }
     // An inline map's keys are read off the text: the score is held
     // to the library's names and the map's, and a name in neither is
     // unknown.
     let object_form = lint(
         "samples({b: ['http://127.0.0.1:9/a.wav'], kick: 'k.wav'}, 'https://x/')\n$: s(\"b bd kick swpad\")",
-        false,
+        Language::Strudel,
         Some(&library),
     );
     assert_eq!(object_form.len(), 1, "{object_form:?}");
     assert_eq!(object_form[0].message, "unknown sound \"swpad\"");
     let object_typo = lint(
         "samples({kick: 'k.wav'}, 'https://x/')\n$: s(\"kik\")",
-        false,
+        Language::Strudel,
         Some(&library),
     );
     assert_eq!(object_typo.len(), 1, "{object_typo:?}");
@@ -1501,7 +1573,7 @@ fn a_scores_own_samples_are_judged_once_they_have_arrived() {
     // A map this text cannot read leaves the names alone.
     let opaque = lint(
         "const banks = {}; samples(banks)\n$: s(\"swpad\")",
-        false,
+        Language::Strudel,
         Some(&library),
     );
     assert!(opaque.is_empty(), "{opaque:?}");
@@ -1521,7 +1593,7 @@ fn an_import_that_could_not_be_read_is_marked_where_it_is_written() {
         crate::samples::SourceState::Loading,
     );
     let source = "samples('github:me/gone')\nsamples('github:me/slow')\n$: s(\"b\")";
-    let diagnostics = lint(source, false, Some(&library));
+    let diagnostics = lint(source, Language::Strudel, Some(&library));
     assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
     assert_eq!(
         diagnostics[0].message,
@@ -1545,7 +1617,7 @@ fn a_commented_out_import_that_could_not_be_read_refuses_nothing() {
         crate::samples::SourceState::Failed("no strudel.json at github:me/gone".into()),
     );
     let source = "// samples('github:me/gone')\n/* samples('github:me/gone') */\n$: s(\"sine\")";
-    let diagnostics = lint(source, false, Some(&library));
+    let diagnostics = lint(source, Language::Strudel, Some(&library));
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
     assert_eq!(rejection_of(source, &diagnostics), None);
 }
@@ -1562,7 +1634,7 @@ fn a_sample_number_past_the_last_one_is_a_hint_naming_what_plays() {
             None,
         )
         .expect("banks");
-    let checked = |source: &str| lint(source, false, Some(&library));
+    let checked = |source: &str| lint(source, Language::Strudel, Some(&library));
     let hint = |source: &str| {
         let diagnostics = checked(source);
         assert_eq!(diagnostics.len(), 1, "{source}: {diagnostics:?}");
@@ -1623,8 +1695,8 @@ fn a_score_playing_bd_22_of_eight_is_not_refused_and_carries_the_hint() {
         .register_trusted_custom(&format!(r#"{{"bd":[{urls}]}}"#), None)
         .expect("bd");
     let source = "$: s(\"bd:22 - bd:22?0.72 bd:22?0.68\")\n  .delay(\"0.2 0.4\").dist(\"2.5:.8\").lpf(\"12000\").color(\"green\")";
-    assert_eq!(rejection(source, false, Some(&library)), None);
-    let diagnostics = lint(source, false, Some(&library));
+    assert_eq!(rejection(source, Language::Strudel, Some(&library)), None);
+    let diagnostics = lint(source, Language::Strudel, Some(&library));
     assert_eq!(diagnostics.len(), 3, "{diagnostics:?}");
     for diagnostic in &diagnostics {
         assert_eq!(diagnostic.level, Level::Note);
@@ -1637,7 +1709,7 @@ fn a_score_playing_bd_22_of_eight_is_not_refused_and_carries_the_hint() {
     // Hints never use up the room a refusal needs, and wait until the
     // score is otherwise clean.
     let crowded = format!("$: s(\"{} zzz\")", ["bd:22"; 9].join(" "));
-    let diagnostics = lint(&crowded, false, Some(&library));
+    let diagnostics = lint(&crowded, Language::Strudel, Some(&library));
     assert_eq!(
         rejection_of(&crowded, &diagnostics).as_deref(),
         Some("line 1: unknown sound \"zzz\"")
@@ -1663,7 +1735,7 @@ fn a_bank_applies_to_its_own_chain_and_not_to_siblings() {
             None,
         )
         .expect("banks");
-    let checked = |source: &str| lint(source, false, Some(&library));
+    let checked = |source: &str| lint(source, Language::Strudel, Some(&library));
     let unknown_sounds = |source: &str| {
         checked(source)
             .into_iter()
@@ -1726,7 +1798,7 @@ fn a_pitched_bank_is_not_judged_by_sample_number() {
             None,
         )
         .expect("banks");
-    let checked = |source: &str| lint(source, false, Some(&library));
+    let checked = |source: &str| lint(source, Language::Strudel, Some(&library));
     assert!(checked("$: note(\"c\").sound(\"<kalimba:2, sine>\")").is_empty());
     assert!(checked("$: s(\"kalimba:11\")").is_empty());
     let diagnostics = checked("$: s(\"kalimba:2 bd:2\")");
@@ -1750,7 +1822,7 @@ fn a_sample_number_past_the_last_one_is_caught_wherever_the_name_can_sit() {
         )
         .expect("banks");
     let slips = |source: &str| {
-        lint(source, false, Some(&library))
+        lint(source, Language::Strudel, Some(&library))
             .into_iter()
             .filter(|diagnostic| {
                 diagnostic.level == Level::Note && diagnostic.message.contains(" plays ")
@@ -1874,10 +1946,10 @@ fn a_lane_that_breaks_after_a_dot_is_one_clean_statement() {
 #[test]
 fn the_rejection_names_the_line_of_the_first_finding() {
     let source = "$: s(\"bd\")\n$: n(\"0\").scale(\"C:nope\")";
-    let message = rejection(source, false, None).expect("a finding");
+    let message = rejection(source, Language::Strudel, None).expect("a finding");
     assert!(message.starts_with("line 2: "), "{message}");
     assert!(message.contains("Invalid scale name"), "{message}");
-    assert!(rejection("$: s(\"bd\")", false, None).is_none());
+    assert!(rejection("$: s(\"bd\")", Language::Strudel, None).is_none());
 }
 
 #[test]
@@ -1923,7 +1995,7 @@ fn a_character_class_holds_its_quotes_and_hides_nothing_after_it() {
         ..LintContext::default()
     };
     let source = r#"$: note("c").every(2, x => x.replace(/['"]/g, "x")).midi('IAC Bus 9')"#;
-    let found = lint_with(source, false, None, &context);
+    let found = lint_with(source, Language::Strudel, None, &context);
     assert_eq!(found.len(), 1, "{found:?}");
     assert_eq!(&source[found[0].from..found[0].to], "IAC Bus 9");
     assert!(found[0].message.contains("no MIDI output"), "{found:?}");
@@ -1948,7 +2020,7 @@ fn an_identifier_inside_a_regex_literal_is_not_a_call() {
         check(source)
     );
     assert!(
-        !rejection(source, false, None).is_some_and(|reason| reason.contains("zzzq")),
+        !rejection(source, Language::Strudel, None).is_some_and(|reason| reason.contains("zzzq")),
         "{:?}",
         check(source)
     );
@@ -2063,9 +2135,22 @@ fn a_slash_after_a_word_opens_a_regex_only_after_a_keyword() {
 
 #[test]
 fn whole_buffer_mini_mode_reports_at_the_offending_offset() {
-    let diagnostics = lint("bd [hh sd", true, None);
+    let diagnostics = lint("bd [hh sd", Language::Mini, None);
     assert_eq!(diagnostics.len(), 1);
     assert!(diagnostics[0].from <= "bd [hh sd".len());
+}
+
+#[test]
+fn a_mondo_or_tidal_score_is_checked_in_its_language() {
+    for (language, clean, broken) in [
+        (Language::Mondo, "s [bd sd]", "s [bd sd"),
+        (Language::Tidal, "d1 $ s \"bd sd\"", "d1 $ s \"bd sd"),
+    ] {
+        assert!(lint(clean, language, None).is_empty(), "{language:?}");
+        let diagnostics = lint(broken, language, None);
+        assert_eq!(diagnostics.len(), 1, "{language:?}");
+        assert_eq!(diagnostics[0].level, Level::Syntax);
+    }
 }
 
 /// The widened MIDI completion range and this check have to agree
@@ -2087,7 +2172,7 @@ fn a_port_name_check_stays_inside_its_own_string() {
         "$: note(\"c\").midi('IAC Driver Bus 1') // midin('nope')\n",
         "const k = await midikeys('LPK25') // 'nope'\n",
     ] {
-        let found = lint_with(source, false, None, &context);
+        let found = lint_with(source, Language::Strudel, None, &context);
         assert!(
             !found
                 .iter()
@@ -2105,7 +2190,7 @@ fn a_port_name_check_stays_inside_its_own_string() {
     // still judged against the list.
     let found = lint_with(
         "const k = await midikeys('Prophète ♥')\n",
-        false,
+        Language::Strudel,
         None,
         &context,
     );

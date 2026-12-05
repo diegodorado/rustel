@@ -4,6 +4,7 @@ use std::collections::HashSet;
 use std::sync::OnceLock;
 
 use crate::samples::SampleLibrary;
+use rustel_transpiler::Language;
 
 #[cfg(feature = "vst")]
 use super::closest;
@@ -232,18 +233,22 @@ pub fn code_only(source: &str) -> String {
 /// The reason an update should be refused, or `None` when the score is
 /// clean: the first finding, with its line, in the words the engine would
 /// have used.
-pub fn rejection(source: &str, mini: bool, library: Option<&SampleLibrary>) -> Option<String> {
-    rejection_of(source, &lint(source, mini, library))
+pub fn rejection(
+    source: &str,
+    language: Language,
+    library: Option<&SampleLibrary>,
+) -> Option<String> {
+    rejection_of(source, &lint(source, language, library))
 }
 
 /// [`rejection`] knowing what a setup already defined.
 pub fn rejection_with(
     source: &str,
-    mini: bool,
+    language: Language,
     library: Option<&SampleLibrary>,
     context: &LintContext,
 ) -> Option<String> {
-    rejection_of(source, &lint_with(source, mini, library, context))
+    rejection_of(source, &lint_with(source, language, library, context))
 }
 
 /// The same answer from findings already in hand, so a caller that wants

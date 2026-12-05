@@ -23,6 +23,7 @@ later version.
 //! subtle failures are.
 
 use rustel_fraction::Fraction;
+use rustel_runtime::Language;
 use rustel_runtime::Session;
 
 fn control(session: &mut Session, key: &str) -> Vec<Option<f64>> {
@@ -148,7 +149,7 @@ fn a_failed_live_probe_keeps_the_last_good_input_generation() {
     let error = session
         .reload_at(
             r#"const cc = await midin('refused-candidate'); "a b".add("x")"#,
-            false,
+            Language::Strudel,
             0.25,
         )
         .expect_err("the query-time type error must reject the live replacement");
@@ -174,7 +175,7 @@ fn query_time_midin_cannot_bypass_the_score_effect_transaction() {
     let error = session
         .reload_at(
             "pure('candidate').fmap(value => { midin('query-leak'); return value; })",
-            false,
+            Language::Strudel,
             0.25,
         )
         .expect_err("query-time midin must be refused");
@@ -199,7 +200,7 @@ fn rejected_saves_never_exhaust_the_next_valid_scores_input_capacity() {
         }
         source.push_str(r#""a b".add("x")"#);
         session
-            .reload_at(&source, false, 0.25)
+            .reload_at(&source, Language::Strudel, 0.25)
             .expect_err("candidate probe must fail");
         assert_eq!(
             session.midi_input_bus().len(),
@@ -214,7 +215,7 @@ fn rejected_saves_never_exhaust_the_next_valid_scores_input_capacity() {
     }
     valid.push_str("note('e4')");
     session
-        .reload_at(&valid, false, 0.5)
+        .reload_at(&valid, Language::Strudel, 0.5)
         .expect("a valid full-capacity score must recover");
     assert_eq!(
         session.midi_input_bus().len(),
@@ -243,7 +244,7 @@ fn many_unpublished_candidates_cannot_break_the_next_valid_midi_score() {
                 &format!(
                     "const cc = await midin('candidate-{candidate}'); note('d4').lpf(cc(74).range(200, 8000))"
                 ),
-                false,
+                Language::Strudel,
                 0.25,
             )
             .expect("a valid candidate publication must remain infallible");
@@ -252,7 +253,7 @@ fn many_unpublished_candidates_cannot_break_the_next_valid_midi_score() {
     session
         .reload_at(
             r#"const cc = await midin('final'); note('e4').lpf(cc(74).range(200, 8000))"#,
-            false,
+            Language::Strudel,
             0.5,
         )
         .expect("the final valid score must still install");

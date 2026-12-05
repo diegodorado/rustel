@@ -63,6 +63,47 @@ fn studio_plays_mondo_score_without_warnings() {
     );
 }
 
+/// Scene ▸ Language ▸ Mondo renames the scene's file to `.mondo` and plays
+/// its text as one Mondo program; Scene ▸ Language ▸ Strudel renames it back.
+#[test]
+fn scene_menu_switches_the_scene_to_mondo() {
+    use crossterm::event::{KeyCode, KeyModifiers};
+
+    let mut studio = hermetic();
+    let body = "$ s [bd*4] # gain 0.7\n$ note [c3 e3] # s sawtooth # gain 0.25\n";
+    studio.set_score(body);
+    let scene = studio.current_scene().expect("a scene");
+    let file = |extension: &str| studio.set_directory().join(format!("{scene}.{extension}"));
+    let (strudel, mondo) = (file("strudel"), file("mondo"));
+
+    studio.press(KeyCode::F(1), KeyModifiers::NONE);
+    studio.press(KeyCode::Char('s'), KeyModifiers::NONE);
+    studio.press(KeyCode::Char('m'), KeyModifiers::NONE);
+    assert!(
+        mondo.is_file() && !strudel.exists(),
+        "the scene file is .mondo"
+    );
+    assert_eq!(studio.score(), body);
+
+    studio.chord("ctrl+s");
+    studio.pump_until(Duration::from_secs(6), "the mondo scene plays", |s| {
+        s.studio.is_playing() && s.studio.master_peak() > 0.01
+    });
+    assert!(
+        studio.studio.errors().is_none(),
+        "unexpected studio errors: {:?}",
+        studio.studio.errors()
+    );
+
+    studio.press(KeyCode::F(1), KeyModifiers::NONE);
+    studio.press(KeyCode::Char('s'), KeyModifiers::NONE);
+    studio.press(KeyCode::Char('u'), KeyModifiers::NONE);
+    assert!(
+        strudel.is_file() && !mondo.exists(),
+        "the scene file is .strudel again"
+    );
+}
+
 #[cfg(feature = "pty")]
 #[test]
 fn live_studio_remote_control_plays_mondo_notation() {

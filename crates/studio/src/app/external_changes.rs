@@ -15,7 +15,6 @@ use std::time::SystemTime;
 
 use super::*;
 use crate::bounded_file::{self, MAX_DOCUMENT_BYTES};
-use crate::scenes::SCENE_EXTENSION;
 
 /// How often a watched file is stat-ed. Ten checks a second costs
 /// microseconds of work, and a read happens only when the stamp moves.
@@ -65,9 +64,9 @@ impl App {
     /// Follow the files Settings asks for.
     ///
     /// `sync` watches the active tab. `sync & eval` also watches every
-    /// `.strudel` file in the set folder, so a save to a score that has no
-    /// tab yet opens one and plays it, and a save to a tab in the
-    /// background brings that tab forward.
+    /// score file in the set folder, whatever its language, so a save to a
+    /// score that has no tab yet opens one and plays it, and a save to a tab
+    /// in the background brings that tab forward.
     pub(super) fn poll_external_changes(&mut self, now: Instant) {
         let mode = self.ui_settings.external_changes;
         if mode == ExternalChanges::Off {
@@ -174,11 +173,7 @@ impl App {
                 if let Ok(entries) = std::fs::read_dir(self.scenes.directory()) {
                     for entry in entries.filter_map(Result::ok) {
                         let path = entry.path();
-                        if path
-                            .extension()
-                            .is_some_and(|extension| extension == SCENE_EXTENSION)
-                            && path.is_file()
-                        {
+                        if Language::of_path(&path).is_some() && path.is_file() {
                             paths.push(path);
                         }
                     }

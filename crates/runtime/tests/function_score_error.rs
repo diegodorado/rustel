@@ -1,4 +1,5 @@
 use rustel_fraction::Fraction;
+use rustel_runtime::Language;
 use rustel_runtime::Session;
 use std::sync::atomic::AtomicBool;
 
@@ -15,7 +16,7 @@ fn function_valued_scores_explain_how_to_produce_a_pattern() {
         assert!(!message.contains("NativePatternWrapper"), "{message}");
 
         let message = session
-            .evaluate_no_fallback_cancellable(source, &AtomicBool::new(false))
+            .evaluate_cancellable(source, Language::Strudel, &AtomicBool::new(false))
             .unwrap_err()
             .to_string();
         assert!(
@@ -35,7 +36,7 @@ fn a_receiver_conversion_error_keeps_its_type_and_source_location() {
         for message in [
             session.evaluate(source).unwrap_err().to_string(),
             session
-                .evaluate_no_fallback_cancellable(source, &AtomicBool::new(false))
+                .evaluate_cancellable(source, Language::Strudel, &AtomicBool::new(false))
                 .unwrap_err()
                 .to_string(),
         ] {
@@ -54,10 +55,10 @@ fn a_function_valued_live_reload_keeps_the_playing_pattern() {
     let mut session = Session::new().unwrap();
     let stopped = AtomicBool::new(false);
     session
-        .reload_at_cancellable("pure('playing')", false, 0.0, &stopped)
+        .reload_at_cancellable("pure('playing')", Language::Strudel, 0.0, &stopped)
         .unwrap();
     let message = session
-        .reload_at_cancellable("s('bd').noise", false, 0.1, &stopped)
+        .reload_at_cancellable("s('bd').noise", Language::Strudel, 0.1, &stopped)
         .unwrap_err()
         .to_string();
     assert!(message.contains("ends on a function"), "{message}");
@@ -71,12 +72,12 @@ fn an_all_callback_that_returns_undefined_keeps_the_playing_pattern() {
     let mut session = Session::new().unwrap();
     let stopped = AtomicBool::new(false);
     session
-        .reload_at_cancellable("pure('playing')", false, 0.0, &stopped)
+        .reload_at_cancellable("pure('playing')", Language::Strudel, 0.0, &stopped)
         .unwrap();
     let message = session
         .reload_at_cancellable(
             "$: pure('next')\nall(x => x.fast(2).ross)",
-            false,
+            Language::Strudel,
             0.1,
             &stopped,
         )
@@ -96,12 +97,12 @@ fn an_each_callback_that_returns_undefined_keeps_the_playing_pattern() {
     let mut session = Session::new().unwrap();
     let stopped = AtomicBool::new(false);
     session
-        .reload_at_cancellable("pure('playing')", false, 0.0, &stopped)
+        .reload_at_cancellable("pure('playing')", Language::Strudel, 0.0, &stopped)
         .unwrap();
     let message = session
         .reload_at_cancellable(
             "$: pure('next')\neach(x => x.fast(2).ross)",
-            false,
+            Language::Strudel,
             0.1,
             &stopped,
         )

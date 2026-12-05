@@ -868,6 +868,7 @@ mod tests {
             LiveAudioBatch, LiveAudioScheduleError, Session, SessionConfig, SessionPanicPoint,
         };
         use super::{COMPENSATION, LiveQueryBudgetMode, RATE};
+        use crate::Language;
         use crate::render::takeover_frame_at;
 
         /// The producer's reserve for its own work after a query. A score
@@ -1052,7 +1053,11 @@ mod tests {
             );
 
             session
-                .reload_at(r#"stack(s("sawtooth*4"), s("square*4"))"#, false, 0.25)
+                .reload_at(
+                    r#"stack(s("sawtooth*4"), s("square*4"))"#,
+                    Language::Strudel,
+                    0.25,
+                )
                 .expect("save");
             let second = window(&mut session, 0.25, LiveQueryBudgetMode::ReplacementPrefill);
             assert_eq!(
@@ -1087,7 +1092,9 @@ mod tests {
                 );
                 if save {
                     let again = format!("{score}\n// again\n");
-                    session.reload_at(&again, false, 0.25).expect("save");
+                    session
+                        .reload_at(&again, Language::Strudel, 0.25)
+                        .expect("save");
                 } else {
                     session
                         .requery_active_at(0.25)
@@ -1148,6 +1155,7 @@ mod tests {
         /// Serial takes the same path, and the played tests cover both.
         #[cfg(feature = "osc")]
         mod osc_frontier {
+            use crate::Language;
             use rustel_audio::TakeoverCut;
 
             use super::{
@@ -1245,7 +1253,9 @@ mod tests {
             #[test]
             fn a_first_generation_sends_the_bundles_before_the_old_frontier() {
                 let mut session = handed_out_to_the_frontier();
-                session.reload_at(SCORE, false, 0.0).expect("save");
+                session
+                    .reload_at(SCORE, Language::Strudel, 0.0)
+                    .expect("save");
                 window(&mut session, 0.0, LiveQueryBudgetMode::InitialPrefill);
                 let first = staged(&mut session);
                 assert!(
@@ -1329,7 +1339,9 @@ mod tests {
             fn a_takeover_with_a_cut_sends_its_whole_first_window() {
                 let mut session = handed_out_to_the_frontier();
                 session.start_next_from_zero();
-                let generation = session.reload_at(SCORE, false, 0.25).expect("save");
+                let generation = session
+                    .reload_at(SCORE, Language::Strudel, 0.25)
+                    .expect("save");
                 window(&mut session, 0.25, LiveQueryBudgetMode::ReplacementPrefill);
                 let (takeover, cut) = session.take_requery_takeover().expect("a takeover");
                 assert_ne!(cut, TakeoverCut::None, "test premise: the save cuts");
@@ -1365,7 +1377,9 @@ mod tests {
             #[test]
             fn a_takeover_without_a_cut_keeps_the_frontier() {
                 let mut session = handed_out_to_the_frontier();
-                let generation = session.reload_at(SCORE, false, 0.0).expect("save");
+                let generation = session
+                    .reload_at(SCORE, Language::Strudel, 0.0)
+                    .expect("save");
                 window(&mut session, 0.0, LiveQueryBudgetMode::ReplacementPrefill);
                 let (takeover, cut) = session.take_requery_takeover().expect("a takeover");
                 assert_eq!(cut, TakeoverCut::None, "test premise: an edit");
@@ -1487,7 +1501,9 @@ stack(note("c3*8").s("sawtooth"), kb(0.05).s("tri")).osc(57120)"#;
                 let mut session = keys_handed_out_to_the_frontier();
                 press(&session, 60);
                 let again = format!("{KEYS}\n// again\n");
-                session.reload_at(&again, false, 0.25).expect("save");
+                session
+                    .reload_at(&again, Language::Strudel, 0.25)
+                    .expect("save");
                 let second = window(&mut session, 0.25, LiveQueryBudgetMode::ReplacementPrefill);
                 let (_, cut) = session.take_requery_takeover().expect("a takeover");
                 assert_eq!(cut, TakeoverCut::None, "test premise: an edit");

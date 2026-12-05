@@ -225,7 +225,7 @@ pub use rustel_jsruntime::{forget_mini_literals, outline_node_is_native};
 pub use rustel_scheduler::LaneControls;
 pub use rustel_transpiler::{
     ChainStyle, DEFAULT_INDENT_WIDTH, DEFAULT_LINE_WIDTH, FormatEdit, FormatOptions, LaneSpacing,
-    LaneStackAction, LaneStackKind, MAX_INDENT_WIDTH, MAX_LINE_WIDTH, MIN_INDENT_WIDTH,
+    LaneStackAction, LaneStackKind, Language, MAX_INDENT_WIDTH, MAX_LINE_WIDTH, MIN_INDENT_WIDTH,
     MIN_LINE_WIDTH, OutlineForm, OutlineNode, ParseDiagnostic, PrebakeBundle, TrailingCommas,
     format_score, format_selection, has_lane_stack_action, lane_stack_actions, outline,
 };
@@ -251,8 +251,7 @@ pub use session::SessionPanicPoint;
 pub use session::{LiveReload, PLUGIN_WAIT, SEAM_WAIT};
 pub use session::{catch_score_panic, panic_is_contained};
 pub use watch::{
-    FileWatch, MAX_WATCH_SOURCE_BYTES, ReloadEvent, ReloadStatus, WatchLanguage, WatchPoll,
-    WatchTarget,
+    FileWatch, MAX_WATCH_SOURCE_BYTES, ReloadEvent, ReloadStatus, WatchPoll, WatchTarget,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use websocket::WebSocketTestServer;

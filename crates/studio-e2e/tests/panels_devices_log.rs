@@ -75,9 +75,10 @@ fn the_log_shares_its_panel_with_memory() {
     assert_eq!(studio.focus(), Some(PanelKind::Log));
 
     let rows = studio.rows();
-    let title = &rows[row_containing(&rows, " mem ")];
-    let memory_column = title[..title.find(" mem ").unwrap()].chars().count();
-    assert!(title.contains(" log - "), "log title is present: {title}");
+    let title = &rows[row_containing(&rows, " log - ")];
+    let memory_column = title[..title.find(" mem ").expect("memory shares the title row")]
+        .chars()
+        .count();
     assert!(
         memory_column > 60,
         "memory is to the right of the log: {title}"

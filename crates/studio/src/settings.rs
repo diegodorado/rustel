@@ -17,6 +17,7 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::widgets::Widget;
+use rustel_transpiler::Language;
 use unicode_width::UnicodeWidthStr;
 
 use rustel_runtime::{
@@ -71,8 +72,8 @@ enum Row {
     TypingPause,
     /// What happens when another program saves the open score's file.
     ExternalChanges,
-    /// Whether an update renames the score's file to its `@title` field.
-    SyncNameFromTitle,
+    /// Whether an update renames the score's file from its `@title` and `@lang` fields.
+    SyncNameFromMetadata,
     /// How a start or an edit meets sounds still loading.
     LoadMode,
     Animation,
@@ -108,6 +109,8 @@ enum Row {
     /// When the editor marks the checker's findings: as they are typed,
     /// on an update, or never.
     SyntaxCheck,
+    /// The language of a new scene.
+    DefaultLanguage,
     FormatIndent,
     FormatLineWidth,
     FormatChainStyle,
@@ -289,12 +292,13 @@ const ROWS: &[Row] = &[
     Row::TypingPause,
     Row::ExternalChanges,
     Row::SyntaxCheck,
+    Row::DefaultLanguage,
     Row::SetsFolder,
     Row::RecordingsFolder,
     Row::GlobalPrebake,
     Row::LocalPrebake,
     Row::TrimRecordings,
-    Row::SyncNameFromTitle,
+    Row::SyncNameFromMetadata,
     Row::ShowFullPaths,
     Row::LoadMode,
     Row::OutputLatency,
@@ -540,7 +544,8 @@ impl Row {
             | Self::Wrap
             | Self::Brackets
             | Self::CaretShape
-            | Self::SyntaxCheck => "Editor",
+            | Self::SyntaxCheck
+            | Self::DefaultLanguage => "Editor",
             Self::FormatIndent
             | Self::FormatLineWidth
             | Self::FormatChainStyle
@@ -551,7 +556,7 @@ impl Row {
             | Self::GlobalPrebake
             | Self::LocalPrebake
             | Self::TrimRecordings
-            | Self::SyncNameFromTitle
+            | Self::SyncNameFromMetadata
             | Self::ShowFullPaths => "Set",
             Self::Rendering | Self::FrameRate => "Rendering",
             #[cfg(feature = "hydra")]
@@ -603,6 +608,7 @@ impl Row {
             Self::Brackets => "bracket match",
             Self::CaretShape => "caret shape",
             Self::SyntaxCheck => "syntax check",
+            Self::DefaultLanguage => "default language",
             Self::FormatIndent => "indent",
             Self::FormatLineWidth => "line width",
             Self::FormatChainStyle => "method chains",
@@ -631,7 +637,7 @@ impl Row {
             Self::GlobalPrebake => "global prebake",
             Self::LocalPrebake => "local prebake",
             Self::TrimRecordings => "trim recordings",
-            Self::SyncNameFromTitle => "sync with score metadata",
+            Self::SyncNameFromMetadata => "sync with score metadata",
             Self::SampleCeiling => "biggest sound",
             Self::VideoCeiling => "biggest video",
             Self::PreviewBudget => "preview RAM",
@@ -696,6 +702,7 @@ impl Row {
             Self::Brackets => "the bracket under the caret and its partner",
             Self::CaretShape => "bar, block or underline · steady or blinking",
             Self::SyntaxCheck => "full: as you type · on update: only when refused",
+            Self::DefaultLanguage => "the language a new set's first scene is written in",
             Self::FormatIndent => "indentation for Edit > Format · more rules in studio.json",
             Self::FormatLineWidth => "column width before chains and calls wrap",
             Self::FormatChainStyle => {
@@ -725,7 +732,9 @@ impl Row {
             Self::GlobalPrebake => "setup run before every set · Enter opens it",
             Self::LocalPrebake => "this set's own setup · Enter opens it",
             Self::TrimRecordings => "a take's silence is trimmed before it is saved",
-            Self::SyncNameFromTitle => "an update renames the file to the score's @title field",
+            Self::SyncNameFromMetadata => {
+                "an update renames the file from the score's @title and @lang fields"
+            }
             Self::PianoSound => "instrument played by the F12 keyboard",
             Self::PianoVolume => "F12 volume · 100% is the original level · default 130%",
             Self::MaxPolyphony => {
@@ -1787,7 +1796,7 @@ impl SettingsSheet {
                     settings.evaluation_flash = settings.evaluation_flash.step(forwards);
                 }
                 Row::TrimRecordings => set_switch(&mut settings.trim_recordings),
-                Row::SyncNameFromTitle => set_switch(&mut settings.sync_name_from_title),
+                Row::SyncNameFromMetadata => set_switch(&mut settings.sync_name_from_metadata),
                 Row::HighlightFade => {
                     settings.highlight_fade = settings.highlight_fade.step(forwards);
                 }
@@ -1831,6 +1840,15 @@ impl SettingsSheet {
                     settings.caret_shape = settings.caret_shape.step(forwards);
                 }
                 Row::SyntaxCheck => settings.syntax_check = settings.syntax_check.step(forwards),
+                Row::DefaultLanguage => {
+                    let all = Language::ALL;
+                    let at = all
+                        .iter()
+                        .position(|language| *language == settings.default_language)
+                        .unwrap_or(0);
+                    let next = if forwards { at + 1 } else { at + all.len() - 1 };
+                    settings.default_language = all[next % all.len()];
+                }
                 Row::FormatIndent => settings.format.step_indent(forwards),
                 Row::FormatLineWidth => settings.format.step_line_width(forwards),
                 Row::FormatChainStyle => settings.format.step_chain_style(forwards),

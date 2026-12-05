@@ -1332,10 +1332,14 @@ mod tests {
                 &engine.retained_samples,
             );
             play_silently(&mut engine);
-            engine.evaluate(first, false).expect("the first text");
+            engine
+                .evaluate(first, Language::Strudel)
+                .expect("the first text");
             tick_until_the_text_sounds(&mut engine, kick);
             tick_until_the_score_is_confirmed(&mut engine);
-            engine.evaluate(second, false).expect("the second text");
+            engine
+                .evaluate(second, Language::Strudel)
+                .expect("the second text");
             tick_until_the_text_sounds(&mut engine, pad);
             tick_until_the_score_is_confirmed(&mut engine);
             assert!(!engine.played_by_score.contains(&kick));
@@ -1379,11 +1383,13 @@ mod tests {
             );
             play_silently(&mut engine);
             engine
-                .evaluate("s(\"kick\").speed(0.01).slow(4)", false)
+                .evaluate("s(\"kick\").speed(0.01).slow(4)", Language::Strudel)
                 .expect("the long sample");
             tick_until_the_text_sounds(&mut engine, kick);
             tick_until_the_score_is_confirmed(&mut engine);
-            engine.evaluate("silence", false).expect("remove the sound");
+            engine
+                .evaluate("silence", Language::Strudel)
+                .expect("remove the sound");
             tick_until_the_score_is_confirmed(&mut engine);
             assert!(!engine.played_by_score.contains(&kick));
             let end = *engine
@@ -1430,7 +1436,9 @@ mod tests {
             play_silently(&mut engine);
             for (name, id) in [("kick", 70), ("pad", 71), ("snare", 72), ("hat", 73)] {
                 let source = format!("const name = '{name}'; s(name)");
-                engine.evaluate(&source, false).expect("replacement");
+                engine
+                    .evaluate(&source, Language::Strudel)
+                    .expect("replacement");
                 tick_until_the_text_sounds(&mut engine, SampleId(id));
                 tick_until_the_score_is_confirmed(&mut engine);
                 assert_eq!(
@@ -1543,13 +1551,15 @@ mod tests {
                 &engine.retained_samples,
             );
             play_silently(&mut engine);
-            engine.evaluate(playing, false).expect("the playing score");
+            engine
+                .evaluate(playing, Language::Strudel)
+                .expect("the playing score");
             tick_until_the_text_sounds(&mut engine, kick);
             tick_until_the_score_is_confirmed(&mut engine);
             engine.set_live_material(&LiveMaterial::default());
 
             engine
-                .evaluate("s(\"nosuchsound*4\")", false)
+                .evaluate("s(\"nosuchsound*4\")", Language::Strudel)
                 .expect("the candidate evaluates before its first query refuses");
             assert!(engine.played_reset_pending);
             assert!(engine.played_by_text.is_empty());
@@ -1588,12 +1598,17 @@ mod tests {
                 &engine.retained_samples,
             );
             play_silently(&mut engine);
-            engine.evaluate(playing, false).expect("the playing score");
+            engine
+                .evaluate(playing, Language::Strudel)
+                .expect("the playing score");
             tick_until_the_text_sounds(&mut engine, kick);
             tick_until_the_score_is_confirmed(&mut engine);
             hold_clock(&engine, true);
             engine
-                .evaluate("const name = 'p' + 'ad'; s(name).fast(16)", false)
+                .evaluate(
+                    "const name = 'p' + 'ad'; s(name).fast(16)",
+                    Language::Strudel,
+                )
                 .expect("the pending edit");
             assert!(engine.played_reset_pending);
             assert!(engine.played_by_score.contains(&kick));
@@ -1635,12 +1650,17 @@ mod tests {
                 &engine.retained_samples,
             );
             play_silently(&mut engine);
-            engine.evaluate("s(\"kick\")", false).expect("first score");
+            engine
+                .evaluate("s(\"kick\")", Language::Strudel)
+                .expect("first score");
             tick_until_the_text_sounds(&mut engine, SampleId(70));
             tick_until_the_score_is_confirmed(&mut engine);
             hold_clock(&engine, true);
             engine
-                .evaluate("const name = 'p' + 'ad'; s(name).fast(16)", false)
+                .evaluate(
+                    "const name = 'p' + 'ad'; s(name).fast(16)",
+                    Language::Strudel,
+                )
                 .expect("replacement");
             tick_until_the_text_sounds(&mut engine, SampleId(71));
             assert!(engine.played_reset_pending);
@@ -2094,7 +2114,7 @@ mod tests {
         let mut engine = engine_with_five_sounds(4 * 1024);
         engine.pending_launch = Some(PendingLaunch {
             source: "$: s(\"bell\")".to_owned(),
-            mini: false,
+            language: Language::Strudel,
             boundary_cycle: 4.0,
             boundary_time: 8.0,
             rewind: false,
@@ -2271,7 +2291,9 @@ mod tests {
         assert!(engine.played_by_score.contains(&sample));
 
         engine.mark_next_install_preview(true);
-        let previewed = engine.evaluate("s(\"piano\")", false).expect("the preview");
+        let previewed = engine
+            .evaluate("s(\"piano\")", Language::Strudel)
+            .expect("the preview");
         // What the snippet sounds besides the set's own.
         let snippet = SampleId(999);
         engine.played_by_score.insert(snippet);
@@ -2280,7 +2302,9 @@ mod tests {
             "kept while it plays"
         );
 
-        let put_back = engine.evaluate(score, false).expect("the score put back");
+        let put_back = engine
+            .evaluate(score, Language::Strudel)
+            .expect("the score put back");
         assert_eq!(
             engine.played_by_score,
             std::collections::HashSet::from([sample])
@@ -2297,7 +2321,7 @@ mod tests {
         engine.mark_next_install_preview(true);
         engine.mark_next_install_document(4);
         engine
-            .arm_launch("s(\"piano\")", false, 1.0, false)
+            .arm_launch("s(\"piano\")", Language::Strudel, 1.0, false)
             .expect("arm");
         assert!(
             engine
@@ -2322,7 +2346,9 @@ mod tests {
         let (mut engine, sample) = playing_piano("s(\"piano\").gain(0.1)");
         tick_until_the_text_sounds(&mut engine, sample);
         engine.mark_next_install_preview(true);
-        engine.evaluate("s(\"piano\")", false).expect("the preview");
+        engine
+            .evaluate("s(\"piano\")", Language::Strudel)
+            .expect("the preview");
         engine.played_by_score.insert(SampleId(999));
 
         assert!(engine.stop(Duration::from_millis(500)).is_some());

@@ -1,7 +1,7 @@
 //! Observable end-to-end tests for the native `tidal` notation frontend.
 
 use rustel_fraction::Fraction;
-use rustel_runtime::{Session, SessionConfig};
+use rustel_runtime::{Language, Session, SessionConfig};
 
 #[test]
 fn tidal_evaluates_lanes_operators_sections_lambdas_bindings_and_offsets() {
@@ -130,4 +130,42 @@ fn tidal_refuses_invalid_and_oversized_inputs_cleanly() {
 
     let deep = format!("tidal`{}s \"bd\"{}`", "(".repeat(80), ")".repeat(80));
     assert!(session.evaluate(&deep).is_err());
+}
+
+#[test]
+fn a_tidal_score_is_one_tidal_program() {
+    let mut session = Session::new().expect("session");
+    let source = "-- @by café\nd1 $ s \"bd sd\" # gain 0.8\nd2 $ s \"hh*2\"\n";
+    session
+        .evaluate_as(source, Language::Tidal)
+        .expect("evaluate a tidal score");
+    let haps = session
+        .query(Fraction::ZERO, Fraction::ONE)
+        .expect("query tidal score");
+    let mut sounds: Vec<&str> = haps
+        .iter()
+        .map(|hap| {
+            let controls = hap.value.as_object().expect("controls");
+            let sound = controls.get("s").and_then(|v| v.as_str()).expect("sound");
+            let tokens: Vec<&str> = hap.context.iter().map(|(s, e)| &source[s..e]).collect();
+            assert!(tokens.contains(&sound), "expected {sound} in {tokens:?}");
+            sound
+        })
+        .collect();
+    sounds.sort_unstable();
+    assert_eq!(sounds, ["bd", "hh", "hh", "sd"]);
+
+    let layout =
+        rustel_runtime::ui_events::visual_layout_with_live_numbers(source, Language::Tidal, 1, &[])
+            .expect("visual layout");
+    let marked: Vec<&str> = layout
+        .ui_layout
+        .mini_locations
+        .iter()
+        .map(|&(s, e)| &source[s..e])
+        .collect();
+    assert!(
+        ["bd", "sd", "hh"].iter().all(|leaf| marked.contains(leaf)),
+        "expected editor marks on every sound, got {marked:?}"
+    );
 }

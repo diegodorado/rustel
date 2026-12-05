@@ -62,8 +62,8 @@ pub use mondo::{MAX_MONDO_SOURCE_BYTES, MondoExpr, mondo_locations, parse_mondo}
 pub use outline::{OutlineForm, OutlineNode, outline};
 pub use prebake_bundle::{PrebakeBundle, bundle_score_with_prebakes};
 pub use rustel_score::{
-    At, BinaryOp, CallForm, Held, LaneStatement, Row, ScoreExpr, ScoreFunction, ScoreProgram,
-    ScoreProperty, ScoreStatement, Written,
+    At, BinaryOp, CallForm, Held, LaneStatement, Language, Row, ScoreExpr, ScoreFunction,
+    ScoreProgram, ScoreProperty, ScoreStatement, Written,
 };
 pub use surface_writes::{SurfaceWrites, surface_writes};
 pub use tidal::{MAX_TIDAL_SOURCE_BYTES, TidalExpr, TidalProgram, TidalStmt, parse_tidal};
@@ -1233,6 +1233,9 @@ pub struct TranspileOptions {
     /// record whose id is [`live_number_id`]. The host sets the cell by
     /// that id without a new evaluation. Any other range is ignored.
     pub live_numbers: Vec<std::ops::Range<usize>>,
+    /// The language of the whole source. A Mondo source becomes one call of
+    /// `mondo`, as the body of ``mondo`...` `` would.
+    pub language: Language,
 }
 
 impl TranspileOptions {
@@ -1259,6 +1262,7 @@ impl Default for TranspileOptions {
             loaded_imports: Vec::new(),
             lane_numbers: Vec::new(),
             live_numbers: Vec::new(),
+            language: Language::Strudel,
         }
     }
 }
@@ -3283,6 +3287,9 @@ pub fn transpile(source: &str, options: &TranspileOptions) -> TranspileOutput {
 
 /// The body of `transpile`, always called on a parse stack.
 fn transpile_here(source: &str, options: &TranspileOptions) -> TranspileOutput {
+    if let Some(reader) = WholeScoreReader::of(options.language) {
+        return transpile_whole_score(source, &reader, options);
+    }
     // Share one lazy OXC parse of unmodified `source` across the up to four
     // read-only passes (`RegexLiteralRanges`, `OrdinaryStringLiteralRanges`,
     // `frequency_sliders`, `arrange_marks`) so guarded scores parse at most once.
@@ -3422,6 +3429,96 @@ fn transpile_here(source: &str, options: &TranspileOptions) -> TranspileOutput {
             })
             .collect(),
         lanes_by_place,
+    }
+}
+
+/// The call that reads a score written as one program of a language other
+/// than Strudel. The score's text is its quoted argument.
+struct WholeScoreReader {
+    /// The code before the quoted text, and after its offset argument.
+    open: &'static str,
+    close: &'static str,
+    /// Whether the call marks the score's leaves itself when it is given
+    /// the score's offset. A call that cannot is given `-1`, and its leaves
+    /// are listed from the text instead.
+    marks_leaves: bool,
+    /// The leaves of a score's text, offset by `block_offset`.
+    leaves: fn(&str, usize) -> Vec<(usize, usize)>,
+}
+
+impl WholeScoreReader {
+    /// `None` for Strudel, which is JavaScript and transpiled as it stands.
+    fn of(language: Language) -> Option<Self> {
+        match language {
+            Language::Strudel => None,
+            // `m` counts its offset from an opening quote the score lacks.
+            Language::Mini => Some(Self {
+                open: "s(m(",
+                close: "))",
+                marks_leaves: false,
+                leaves: |source, offset| {
+                    rustel_mini::leaf_locations(source, offset).unwrap_or_default()
+                },
+            }),
+            Language::Mondo => Some(Self {
+                open: "mondo(",
+                close: ")",
+                marks_leaves: true,
+                leaves: |source, offset| mondo::mondo_locations(source, offset, false),
+            }),
+            Language::Tidal => Some(Self {
+                open: "tidal(",
+                close: ")",
+                marks_leaves: true,
+                leaves: tidal::tidal_mini_locations,
+            }),
+        }
+    }
+}
+
+/// A score lowered to the call that reads it, with the score's line count,
+/// so its lines and leaf locations stay its own.
+fn transpile_whole_score(
+    source: &str,
+    reader: &WholeScoreReader,
+    options: &TranspileOptions,
+) -> TranspileOutput {
+    let offset = if reader.marks_leaves && options.emit_mini_locations {
+        options.block_offset.to_string()
+    } else {
+        "-1".to_owned()
+    };
+    let mut code = format!("{}{}, {offset}", reader.open, quote_single(source));
+    restore_line_breaks(&mut code, source);
+    code.push_str(reader.close);
+    let read_score = !options.add_return && !options.wrap_async;
+    let parsed = parse_and_print_here(
+        &code,
+        SourceType::mjs(),
+        ModuleSyntax::of(options),
+        read_score,
+    );
+    let mut output = parsed.code;
+    if parsed.diagnostics.is_empty() && !parsed.panicked && options.add_return {
+        output = add_final_return(&output);
+    }
+    if options.wrap_async {
+        output = format!("(async ()=>{{{output}}})()");
+    }
+    let mini_locations = if options.emit_mini_locations && options.list_mini_leaves {
+        (reader.leaves)(source, options.block_offset)
+    } else {
+        Vec::new()
+    };
+    TranspileOutput {
+        output,
+        program: parsed.program,
+        mini_locations,
+        diagnostics: parsed.diagnostics,
+        line_map: parsed.line_map,
+        registrations: parsed.registrations,
+        surface_writes: parsed.surface_writes,
+        ..TranspileOutput::default()
     }
 }
 

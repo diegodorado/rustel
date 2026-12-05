@@ -8,8 +8,8 @@
 
 use rustel_scheduler::{ScheduleTraceEvent, TraceSampleWalk};
 use rustel_transpiler::{
-    ALL_VISUAL_WIDGET_PREFIX, LIVE_NUMBER_WIDGET, TranspileOptions, VISUAL_WIDGET_METHODS,
-    transpile,
+    ALL_VISUAL_WIDGET_PREFIX, LIVE_NUMBER_WIDGET, Language, TranspileOptions,
+    VISUAL_WIDGET_METHODS, transpile,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -586,7 +586,7 @@ pub fn visual_layout(
     source: &str,
     generation: u64,
 ) -> Result<UiLayoutEnvelope, UiLayoutValidationError> {
-    visual_layout_with_live_numbers(source, generation, &[])
+    visual_layout_with_live_numbers(source, Language::Strudel, generation, &[])
 }
 
 /// Build [`visual_layout`] with explicit lane metadata supplied by the session.
@@ -595,7 +595,7 @@ pub fn visual_layout_with_lanes(
     generation: u64,
     lanes: Vec<UiLane>,
 ) -> Result<UiLayoutEnvelope, UiLayoutValidationError> {
-    let envelope = visual_layout_with_live_numbers(source, generation, &[])?;
+    let envelope = visual_layout_with_live_numbers(source, Language::Strudel, generation, &[])?;
     Ok(UiLayoutEnvelope::new(envelope.ui_layout.with_lanes(lanes)?))
 }
 
@@ -630,12 +630,13 @@ pub struct LiveNumber {
     pub value: Option<f64>,
 }
 
-/// [`visual_layout`] for a source evaluated with live numbers: each live
-/// number is a slider of the layout, with the full finite range, so a
-/// client moves it as it moves a slider. The score's own sliders come
-/// first: a live number past the layout's cap is left out of it.
+/// [`visual_layout`] for a source in `language`, evaluated with live
+/// numbers: each live number is a slider of the layout, with the full
+/// finite range, so a client moves it as it moves a slider. The score's own
+/// sliders come first: a live number past the layout's cap is left out of it.
 pub fn visual_layout_with_live_numbers(
     source: &str,
+    language: Language,
     generation: u64,
     live_numbers: &[LiveNumber],
 ) -> Result<UiLayoutEnvelope, UiLayoutValidationError> {
@@ -654,6 +655,7 @@ pub fn visual_layout_with_live_numbers(
                 .map(|number| number.literal.clone())
                 .collect(),
             registered_languages: rustel_transpiler::builtin_languages(),
+            language,
             ..TranspileOptions::default()
         },
     );
@@ -2976,8 +2978,13 @@ unknown(slider(440, 20, 20000));"#;
             }
         };
         let source = "s('bd').gain(0.5)";
-        let layout = visual_layout_with_live_numbers(source, 1, &[live(source, "0.5", Some(0.2))])
-            .expect("layout");
+        let layout = visual_layout_with_live_numbers(
+            source,
+            Language::Strudel,
+            1,
+            &[live(source, "0.5", Some(0.2))],
+        )
+        .expect("layout");
         assert_eq!(layout.ui_layout.sliders.len(), 1);
         assert_eq!(layout.ui_layout.sliders[0].value, 0.2);
 
@@ -2985,8 +2992,13 @@ unknown(slider(440, 20, 20000));"#;
             .collect::<Vec<_>>()
             .join(";")
             + ";s('bd').gain(0.5)";
-        let layout = visual_layout_with_live_numbers(&full, 1, &[live(&full, "0.5", None)])
-            .expect("the score's sliders keep the layout");
+        let layout = visual_layout_with_live_numbers(
+            &full,
+            Language::Strudel,
+            1,
+            &[live(&full, "0.5", None)],
+        )
+        .expect("the score's sliders keep the layout");
         assert_eq!(layout.ui_layout.sliders.len(), MAX_UI_LAYOUT_SLIDERS);
         assert!(
             layout

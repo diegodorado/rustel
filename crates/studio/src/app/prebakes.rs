@@ -401,7 +401,7 @@ impl App {
             PrebakeScope::Local => self.global_setup_lint_context(global_override).as_setup(),
         };
         let library = self.worker.library();
-        let diagnostics = lint_with(source, false, library.as_deref(), &context);
+        let diagnostics = lint_with(source, Language::Strudel, library.as_deref(), &context);
         match rejection_of(source, &diagnostics) {
             Some(reason) => {
                 self.prebake_rejected[scope.index()] = Some(source_revision(source));

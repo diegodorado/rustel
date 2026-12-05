@@ -1,8 +1,9 @@
 //! A set: up to sixteen scores, each its own file, one of them on screen.
 //!
-//! A scene is nothing more than a `.strudel` file in the set's folder. That
-//! keeps the studio's one contract intact - the file is what you hear - so
-//! saving, git, `--watch`, replay and every other tool see ordinary scores.
+//! A scene is nothing more than a score file in the set's folder: `.strudel`,
+//! `.mondo`, `.tidal` or `.mini`, after its language. That keeps the studio's one
+//! contract intact - the file is what you hear - so saving, git, `--watch`,
+//! replay and every other tool see ordinary scores.
 //! Switching scenes swaps the editor on screen; playing one is the same
 //! evaluate as always. There is no second format for the music.
 //!
@@ -33,11 +34,28 @@ use super::minimap::Minimap;
 use super::pads::Pad;
 use super::prebake::PrebakeScope;
 use rustel_runtime::ui_events::source_revision;
+use rustel_transpiler::Language;
 
 /// Scenes a set may hold. Sixteen is what a pad controller offers a hand.
 pub const MAX_SCENES: usize = 16;
-/// Files the studio treats as scenes.
-pub const SCENE_EXTENSION: &str = "strudel";
+
+/// What the first scene of a set starts as: its text and language. A bare
+/// text is a Strudel starter.
+#[derive(Clone, Copy, Debug)]
+pub struct Starter<'a> {
+    pub text: &'a str,
+    pub language: Language,
+}
+
+impl<'a> From<&'a str> for Starter<'a> {
+    fn from(text: &'a str) -> Self {
+        Self {
+            text,
+            language: Language::Strudel,
+        }
+    }
+}
+
 /// The project file beside a set's scores.
 pub const SET_FILE_NAME: &str = "rustel-set.json";
 /// The largest set file the studio reads. Its prebake may be a whole editor
@@ -134,6 +152,12 @@ impl Scene {
                 .unwrap_or_default(),
             SceneKind::Replay => replay_name(&self.path),
         }
+    }
+
+    /// The language of the scene's text, from its file's extension. A file
+    /// with another extension, such as a prebake's, is Strudel.
+    pub fn language(&self) -> Language {
+        Language::of_path(&self.path).unwrap_or_default()
     }
 
     /// A tape opened to replay rather than a score.
@@ -819,17 +843,16 @@ impl SceneSet {
     /// Open a set from a path.
     ///
     /// A folder opens its project file's scenes - the tabs open when the
-    /// set was last written - or, without one, every `.strudel` inside it
+    /// set was last written - or, without one, every score file inside it
     /// sorted by name; an empty folder gets a first scene from the starter
     /// text. A file whose folder's project file lists it opens the whole
     /// set with that scene selected; any other file is a one-scene set
     /// whose folder is the file's parent, so a second scene is written
-    /// beside it. A missing `.strudel` file becomes an unsaved starter. Any
+    /// beside it. A missing score file becomes an unsaved starter. Any
     /// other missing path becomes a new set folder, and its parent must exist.
-    pub fn open(path: &Path, starter: &str) -> Result<Self, SceneError> {
-        let score = path
-            .extension()
-            .is_some_and(|extension| extension == SCENE_EXTENSION);
+    pub fn open<'a>(path: &Path, starter: impl Into<Starter<'a>>) -> Result<Self, SceneError> {
+        let starter = starter.into();
+        let score = Language::of_path(path).is_some();
         if !score && !path.exists() {
             std::fs::create_dir(path).map_err(|error| {
                 io::Error::new(
@@ -848,8 +871,8 @@ impl SceneSet {
                 None => set.open_folder()?,
             }
             if set.scenes.is_empty() {
-                let file = set.free_path("scene 1");
-                set.push(file, starter, false)?;
+                let file = set.free_path("scene 1", starter.language);
+                set.push(file, starter.text, false)?;
             }
             return Ok(set);
         }
@@ -888,7 +911,7 @@ impl SceneSet {
                     // through to removing the file with no last-score check.
                     Ok(source) => set.push(set.directory.join(&file_name), &source, true)?,
                     Err(SceneError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
-                        set.push(set.directory.join(&file_name), starter, false)?;
+                        set.push(set.directory.join(&file_name), starter.text, false)?;
                     }
                     Err(error) => return Err(error),
                 },
@@ -897,8 +920,8 @@ impl SceneSet {
         if set.scenes.is_empty() {
             // Every listed file has gone: the set is its folder, and a set
             // has at least one scene.
-            let file = set.free_path("scene 1");
-            set.push(file, starter, false)?;
+            let file = set.free_path("scene 1", starter.language);
+            set.push(file, starter.text, false)?;
         }
         Ok(set)
     }
@@ -907,22 +930,26 @@ impl SceneSet {
     /// (`2026-09-06`, then `2026-09-06 b` and so on when the day already
     /// has one), with one starter scene written into it. Nothing is asked:
     /// the set exists and can be renamed later.
-    pub fn create_in(root: &Path, day: &str, starter: &str) -> Result<Self, SceneError> {
+    pub fn create_in<'a>(
+        root: &Path,
+        day: &str,
+        starter: impl Into<Starter<'a>>,
+    ) -> Result<Self, SceneError> {
         std::fs::create_dir_all(root)?;
         let directory = free_set_folder(root, day);
         std::fs::create_dir(&directory)?;
-        Self::started(directory, starter)
+        Self::started(directory, starter.into())
     }
 
     /// A folder the studio just made, with one starter scene written into it.
-    fn started(directory: PathBuf, starter: &str) -> Result<Self, SceneError> {
+    fn started(directory: PathBuf, starter: Starter<'_>) -> Result<Self, SceneError> {
         let mut set = Self::empty(directory);
         // Made by the studio, the folder is a set from the start: its
         // project file is written as soon as there is one to write.
         set.has_manifest = true;
-        let file = set.free_path("scene 1");
-        std::fs::write(&file, starter)?;
-        set.push(file, starter, true)?;
+        let file = set.free_path("scene 1", starter.language);
+        std::fs::write(&file, starter.text)?;
+        set.push(file, starter.text, true)?;
         Ok(set)
     }
 
@@ -943,7 +970,7 @@ impl SceneSet {
         let mut set = Self::empty(directory);
         set.has_manifest = true;
         for (name, code) in scores {
-            let file = set.free_path(name);
+            let file = set.free_path(name, Language::Strudel);
             std::fs::write(&file, code)?;
             if set.score_count() < MAX_SCENES {
                 set.push(file, code, true)?;
@@ -1070,12 +1097,7 @@ impl SceneSet {
         let mut files = std::fs::read_dir(&self.directory)?
             .filter_map(Result::ok)
             .map(|entry| entry.path())
-            .filter(|candidate| {
-                candidate.is_file()
-                    && candidate
-                        .extension()
-                        .is_some_and(|extension| extension == SCENE_EXTENSION)
-            })
+            .filter(|candidate| candidate.is_file() && Language::of_path(candidate).is_some())
             .collect::<Vec<_>>();
         files.sort_by_key(|candidate| {
             candidate
@@ -1370,9 +1392,10 @@ impl SceneSet {
         self.select(next)
     }
 
-    /// A new scene with `source`, written to disk, placed after the current
-    /// one and selected. Its file name is the first free `scene N`.
-    pub fn create(&mut self, source: &str) -> Result<SceneId, SceneError> {
+    /// A new scene with `source` in `language`, written to disk, placed
+    /// after the current one and selected. Its file name is the first free
+    /// `scene N`.
+    pub fn create(&mut self, source: &str, language: Language) -> Result<SceneId, SceneError> {
         if self.score_count() >= MAX_SCENES {
             return Err(SceneError::Full);
         }
@@ -1380,7 +1403,7 @@ impl SceneSet {
             .map(|number| format!("scene {number}"))
             .find(|candidate| self.by_name(candidate).is_none())
             .unwrap_or_else(|| format!("scene {}", self.score_count() + 1));
-        let path = self.free_path(&name);
+        let path = self.free_path(&name, language);
         self.create_at(source, path)
     }
 
@@ -1395,6 +1418,7 @@ impl SceneSet {
             return Err(SceneError::Full);
         }
         let current_name = self.current().name();
+        let extension = self.current().language().extension();
         let (base, first_number) = current_name
             .rsplit_once(' ')
             .and_then(|(base, number)| {
@@ -1415,10 +1439,12 @@ impl SceneSet {
                 let name = format!("{}{}", base[..end].trim_end(), suffix);
                 (
                     name.clone(),
-                    self.directory.join(format!("{name}.{SCENE_EXTENSION}")),
+                    self.directory.join(format!("{name}.{extension}")),
                 )
             })
-            .find(|(name, path)| self.by_name(name).is_none() && !path.exists())
+            .find(|(name, path)| {
+                self.by_name(name).is_none() && !path.exists() && !self.file_named(name)
+            })
             .map(|(_, path)| path)
             .expect("a free numbered scene name");
         self.create_at(source, path)
@@ -1459,17 +1485,55 @@ impl SceneSet {
         }) {
             return Err(SceneError::NameTaken(name.to_owned()));
         }
+        let language = self.scenes[self.current].language();
+        let taken_elsewhere = Language::ALL
+            .into_iter()
+            .filter(|other| *other != language)
+            .any(|other| {
+                self.directory
+                    .join(format!("{name}.{}", other.extension()))
+                    .exists()
+            });
         let scene = &mut self.scenes[self.current];
         if scene.name() == name {
             return Ok(());
         }
-        let target = scene
-            .path
-            .with_file_name(format!("{name}.{SCENE_EXTENSION}"));
+        if taken_elsewhere {
+            return Err(SceneError::NameTaken(name.to_owned()));
+        }
+        let extension = language.extension();
+        let target = scene.path.with_file_name(format!("{name}.{extension}"));
         // A case-only change of this scene's own file goes through on a
         // filesystem that folds case.
         if target.exists() && !same_file_system_path(&target, &scene.path) {
             return Err(SceneError::NameTaken(name.to_owned()));
+        }
+        if scene.path.exists() {
+            std::fs::rename(&scene.path, &target)?;
+        }
+        scene.path = target;
+        Ok(())
+    }
+
+    /// Write the current scene in `language`: its file takes that
+    /// language's extension and keeps its name.
+    pub fn set_current_language(&mut self, language: Language) -> Result<(), SceneError> {
+        let scene = &mut self.scenes[self.current];
+        if !scene.is_score() {
+            return Err(SceneError::Prebake);
+        }
+        if scene.language() == language {
+            return Ok(());
+        }
+        let target = scene.path.with_extension(language.extension());
+        if target.exists() {
+            return Err(SceneError::NameTaken(
+                target
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned(),
+            ));
         }
         if scene.path.exists() {
             std::fs::rename(&scene.path, &target)?;
@@ -1586,12 +1650,7 @@ impl SceneSet {
         let mut files: Vec<SetFile> = entries
             .filter_map(Result::ok)
             .map(|entry| entry.path())
-            .filter(|candidate| {
-                candidate.is_file()
-                    && candidate
-                        .extension()
-                        .is_some_and(|extension| extension == SCENE_EXTENSION)
-            })
+            .filter(|candidate| candidate.is_file() && Language::of_path(candidate).is_some())
             .map(|path| {
                 let file = path
                     .file_name()
@@ -1611,7 +1670,9 @@ impl SceneSet {
                 }
             })
             .collect();
-        files.sort_by_key(|file| file.name.to_lowercase());
+        // Two scores of one name in two languages sort by their extension,
+        // whatever order the folder lists them in.
+        files.sort_by_cached_key(|file| (file.name.to_lowercase(), file.file.to_lowercase()));
         files
     }
 
@@ -1726,7 +1787,7 @@ impl SceneSet {
 
     /// The score that takes the strip when its last open one is deleted:
     /// the folder's next score, else the one before it, else a new empty
-    /// one written beside the set.
+    /// one written beside the set, in the language of the one leaving.
     fn open_stand_in(&mut self, leaving: &Path) -> Result<StandIn, SceneError> {
         let files = self.folder_files();
         let at = files.iter().position(|file| file.path == leaving);
@@ -1740,7 +1801,9 @@ impl SceneSet {
                 return Ok(StandIn { id, created: false });
             }
         }
-        self.create("").map(|id| StandIn { id, created: true })
+        let language = Language::of_path(leaving).unwrap_or_default();
+        self.create("", language)
+            .map(|id| StandIn { id, created: true })
     }
 
     /// Undo `open_stand_in` after the delete it stood in for failed.
@@ -1886,16 +1949,25 @@ impl SceneSet {
         Ok(true)
     }
 
-    fn free_path(&self, name: &str) -> PathBuf {
-        let mut candidate = self.directory.join(format!("{name}.{SCENE_EXTENSION}"));
+    fn free_path(&self, name: &str, language: Language) -> PathBuf {
+        let mut candidate = name.to_owned();
         let mut suffix = 2;
-        while candidate.exists() || self.scenes.iter().any(|scene| scene.path == candidate) {
-            candidate = self
-                .directory
-                .join(format!("{name} {suffix}.{SCENE_EXTENSION}"));
+        while self.by_name(&candidate).is_some() || self.file_named(&candidate) {
+            candidate = format!("{name} {suffix}");
             suffix += 1;
         }
-        candidate
+        self.directory
+            .join(format!("{candidate}.{}", language.extension()))
+    }
+
+    /// Whether the folder holds a score file named `name`, in any language:
+    /// a name is one score's, whatever it is written in.
+    pub(crate) fn file_named(&self, name: &str) -> bool {
+        Language::ALL.into_iter().any(|language| {
+            self.directory
+                .join(format!("{name}.{}", language.extension()))
+                .exists()
+        })
     }
 }
 
@@ -2547,7 +2619,7 @@ mod tests {
         assert!(!set.persist_manifest().unwrap());
         assert!(!SetManifest::path_in(directory.path()).exists());
 
-        set.create("// second").unwrap();
+        set.create("// second", Language::Strudel).unwrap();
         assert!(set.persist_manifest().unwrap());
         let manifest = SetManifest::load(directory.path()).unwrap();
         assert_eq!(
@@ -2597,7 +2669,7 @@ mod tests {
         write(directory.path(), "intro.strudel", "// intro");
         let mut set = SceneSet::open(directory.path(), "starter").unwrap();
 
-        let created = set.create("// new").unwrap();
+        let created = set.create("// new", Language::Strudel).unwrap();
         assert_eq!(set.current().id, created);
         assert_eq!(set.current().name(), "scene 1");
         assert!(!set.current().dirty, "a new scene is on disk at once");
@@ -2880,6 +2952,54 @@ mod tests {
         ));
     }
 
+    /// A name is one score's whatever its language: a new scene, a
+    /// duplicate or a rename does not take a name a score in another
+    /// language holds, so switching either one's language never collides.
+    #[test]
+    fn a_name_is_one_scores_in_every_language() {
+        let root = tempfile::tempdir().unwrap();
+        let starter = Starter {
+            text: "",
+            language: Language::Mondo,
+        };
+        let mut set = SceneSet::create_in(root.path(), "2026-12-03", starter).unwrap();
+        let directory = set.directory().to_path_buf();
+        set.rename_current("scene 1 2").unwrap();
+        std::fs::write(directory.join("scene 1.strudel"), "").unwrap();
+
+        set.create("", Language::Strudel).unwrap();
+        assert_eq!(set.current().path, directory.join("scene 1 3.strudel"));
+        set.duplicate_current("").unwrap();
+        assert_eq!(set.current().path, directory.join("scene 1 4.strudel"));
+        assert!(matches!(
+            set.rename_current("scene 1"),
+            Err(SceneError::NameTaken(_))
+        ));
+        std::fs::write(directory.join("night.mondo"), "").unwrap();
+        assert!(matches!(
+            set.rename_current("night"),
+            Err(SceneError::NameTaken(_))
+        ));
+    }
+
+    /// A set started in Mondo writes its first scene as a `.mondo` file,
+    /// and each scene made after it takes the extension of its language.
+    #[test]
+    fn a_set_started_in_mondo_makes_mondo_scenes() {
+        let root = tempfile::tempdir().unwrap();
+        let starter = Starter {
+            text: "",
+            language: Language::Mondo,
+        };
+        let mut set = SceneSet::create_in(root.path(), "2026-09-06", starter).unwrap();
+        let directory = set.directory().to_path_buf();
+        assert_eq!(set.current().path, directory.join("scene 1.mondo"));
+        set.create("", Language::Mondo).unwrap();
+        assert_eq!(set.current().path, directory.join("scene 2.mondo"));
+        set.create("", Language::Strudel).unwrap();
+        assert_eq!(set.current().path, directory.join("scene 3.strudel"));
+    }
+
     /// A Strudel pattern export imports as a set of its own: a folder named
     /// after the file the export came from, one score per entry in the
     /// export's order with the first selected, and two names that
@@ -2945,7 +3065,7 @@ mod tests {
             note: 36,
             channel: 10,
         });
-        set.create("").unwrap();
+        set.create("", Language::Strudel).unwrap();
         set.learn_pad(Pad {
             note: 36,
             channel: 10,
@@ -3016,11 +3136,11 @@ mod tests {
         set.set_local_prebake("globalThis.l = 1");
 
         while set.score_count() < MAX_SCENES {
-            set.create("").expect("scene");
+            set.create("", Language::Strudel).expect("scene");
         }
         assert_eq!(set.len(), MAX_SCENES + 2);
         assert!(
-            matches!(set.create(""), Err(SceneError::Full)),
+            matches!(set.create("", Language::Strudel), Err(SceneError::Full)),
             "the cap counts scores, and it still holds"
         );
 
@@ -3044,7 +3164,8 @@ mod tests {
         set.open_prebake(PrebakeScope::Global, "globalThis.g = 1")
             .expect("global tab");
 
-        set.create("").expect("scene from the tab");
+        set.create("", Language::Strudel)
+            .expect("scene from the tab");
 
         assert_eq!(set.current_index(), 1, "the new scene is selected");
         assert!(set.scenes()[1].is_score());

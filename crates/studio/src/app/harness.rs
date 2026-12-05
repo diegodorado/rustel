@@ -138,7 +138,7 @@ impl Studio {
             .map_err(|error| RuntimeError::Message(error.to_string()))?;
         let mut studio_options = StudioOptions {
             path: Some(directory.clone()),
-            mini: false,
+            lang: None,
             // As `run_once` does: the session reads the terminal pointer and held keys.
             session: rustel_runtime::SessionConfig::default()
                 .with_pointer(rustel_core::host_value::Pointer::default())

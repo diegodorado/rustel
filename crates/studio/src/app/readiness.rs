@@ -184,7 +184,7 @@ impl App {
             scene: scene.id,
             revision: scene.editor.revision(),
             source: Arc::from(scene.editor.source()),
-            mini: self.options.mini && scene.is_score(),
+            language: scene.language(),
             library: self.worker.library(),
             context,
         });
@@ -882,7 +882,7 @@ mod tests {
             let context = app.lint_context_for(app.scenes.current());
             let library = app.worker.library();
             result.diagnostics.extend(
-                lint_with(source, false, library.as_deref(), &context)
+                lint_with(source, Language::Strudel, library.as_deref(), &context)
                     .into_iter()
                     .filter(|diagnostic| diagnostic.level != LintLevel::Note),
             );
@@ -953,7 +953,12 @@ mod tests {
                 scene: scene.id,
                 revision: scene.editor.revision(),
                 input_channels: context.input_channels,
-                diagnostics: lint_with(&scene.editor.source(), false, library.as_deref(), &context),
+                diagnostics: lint_with(
+                    &scene.editor.source(),
+                    Language::Strudel,
+                    library.as_deref(),
+                    &context,
+                ),
             }
         }
 

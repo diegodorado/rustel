@@ -27,7 +27,7 @@
 //! And a top-level declaration there is a note: it reads like a definition
 //! and reaches no score.
 
-use rustel_transpiler::{TranspileOptions, transpile};
+use rustel_transpiler::{Language, TranspileOptions, transpile};
 
 use std::collections::HashSet;
 use std::sync::OnceLock;
@@ -154,8 +154,8 @@ impl LintContext {
 /// Check one score. `library` lets sample and bank names be checked against
 /// what the engine can actually play; without it, or while its manifests
 /// are still arriving, sound names are not judged.
-pub fn lint(source: &str, mini: bool, library: Option<&SampleLibrary>) -> Vec<Diagnostic> {
-    lint_with(source, mini, library, &LintContext::default())
+pub fn lint(source: &str, language: Language, library: Option<&SampleLibrary>) -> Vec<Diagnostic> {
+    lint_with(source, language, library, &LintContext::default())
 }
 
 /// Report sample imports that the library could not read.
@@ -183,26 +183,30 @@ pub fn failed_samples_imports<'a>(
 /// interface thread too, and evaluation still judges the score.
 pub fn lint_with(
     source: &str,
-    mini: bool,
+    language: Language,
     library: Option<&SampleLibrary>,
     context: &LintContext,
 ) -> Vec<Diagnostic> {
-    crate::catch_score_panic(|| lint_with_scan(source, mini, library, context)).unwrap_or_default()
+    crate::catch_score_panic(|| lint_with_scan(source, language, library, context))
+        .unwrap_or_default()
 }
 
 fn lint_with_scan(
     source: &str,
-    mini: bool,
+    language: Language,
     library: Option<&SampleLibrary>,
     context: &LintContext,
 ) -> Vec<Diagnostic> {
-    // Setup is JavaScript by definition, never whole-buffer mini-notation.
-    let mini = mini && context.mode == LintMode::Score;
+    // Setup is JavaScript by definition, whatever the score's language.
+    let language = match context.mode {
+        LintMode::Score => language,
+        LintMode::Setup => Language::Strudel,
+    };
     let mut diagnostics = Vec::new();
     // Quiet guidance is appended after all refusal checks, so it cannot
     // consume the diagnostic budget before a real error is encountered.
     let mut notes = Vec::new();
-    if mini {
+    if language == Language::Mini {
         if let Err(error) = rustel_mini::mini(source) {
             let from = clamp_boundary(source, error.offset);
             diagnostics.push(Diagnostic {
@@ -210,6 +214,24 @@ fn lint_with_scan(
                 message: error.to_string(),
                 from,
                 to: next_boundary(source, from),
+            });
+        }
+        return diagnostics;
+    }
+    // A Mondo or Tidal score has none of the JavaScript forms the checks
+    // below read.
+    let parsed = match language {
+        Language::Strudel | Language::Mini => None,
+        Language::Mondo => Some(rustel_transpiler::parse_mondo(source, None, false).map(drop)),
+        Language::Tidal => Some(rustel_transpiler::parse_tidal(source).map(drop)),
+    };
+    if let Some(parsed) = parsed {
+        if let Err(message) = parsed {
+            diagnostics.push(Diagnostic {
+                level: Level::Syntax,
+                message,
+                from: 0,
+                to: source.len(),
             });
         }
         return diagnostics;

@@ -11,6 +11,7 @@
 //! wait while the session holds their text for its plugin copies: see
 //! [`rustel_runtime::Session::reload_live`].
 
+use rustel_transpiler::Language;
 use std::collections::{BTreeMap, BTreeSet};
 #[cfg(feature = "vst")]
 use std::time::Instant;
@@ -94,7 +95,7 @@ impl Followed {
 #[derive(Debug)]
 pub(super) struct HeldEdit {
     source: String,
-    mini: bool,
+    language: Language,
     rewind: bool,
     mark: InstallMark,
     followed: Vec<Followed>,
@@ -205,9 +206,11 @@ impl StudioEngine {
 
     /// What a text needs before it sounds whole, read from the text alone:
     /// the maps its live code imports and the sounds its live code names.
-    pub(super) fn followed_in_text(&self, source: &str, mini: bool) -> Vec<Followed> {
+    /// Only a Strudel text is read for its sounds: the reading is of
+    /// JavaScript calls.
+    pub(super) fn followed_in_text(&self, source: &str, language: Language) -> Vec<Followed> {
         let mut followed = imports_in(source);
-        if mini {
+        if language != Language::Strudel {
             return followed;
         }
         for sound in rustel_runtime::lint::live_sound_names(source) {
@@ -232,13 +235,13 @@ impl StudioEngine {
     /// [`Self::followed_in_text`] less what the playing score's text also
     /// needs: that sounds as well now as it would after the edit, so only
     /// a new sound is worth holding the edit for.
-    pub(super) fn new_in_text(&self, source: &str, mini: bool) -> Vec<Followed> {
+    pub(super) fn new_in_text(&self, source: &str, language: Language) -> Vec<Followed> {
         let playing = self
             .session
-            .active_source()
-            .map(|playing| self.followed_in_text(playing, false))
+            .active_score()
+            .map(|(playing, language)| self.followed_in_text(playing, language))
             .unwrap_or_default();
-        self.followed_in_text(source, mini)
+        self.followed_in_text(source, language)
             .into_iter()
             .filter(|item| !playing.contains(item))
             .collect()
@@ -338,7 +341,7 @@ impl StudioEngine {
     /// playing, and [`Self::take_launch_outcome`] answers the edit once it
     /// lands. A newer edit or a stop cancels it like a pending launch. The
     /// plugin copies of the edit build while its sounds load.
-    pub fn hold_update(&mut self, source: &str, mini: bool, rewind: bool) -> bool {
+    pub fn hold_update(&mut self, source: &str, language: Language, rewind: bool) -> bool {
         if !self.waits_for_sounds()
             || self.live.is_none()
             || self.is_stopping()
@@ -348,7 +351,7 @@ impl StudioEngine {
         }
         self.look_up_imports_of(source);
         self.warm_incoming(source);
-        let followed = self.new_in_text(source, mini);
+        let followed = self.new_in_text(source, language);
         if !self.loading_among(&followed) {
             return false;
         }
@@ -358,14 +361,14 @@ impl StudioEngine {
         let plugins = {
             let cycle = self.session.cycle_at_time(self.device_time());
             let from_cycle = if rewind { 0.0 } else { cycle };
-            self.prepare_live(source, mini, from_cycle, self.next_install.document);
+            self.prepare_live(source, language, from_cycle, self.next_install.document);
             self.session.waits_for_plugins(source)
         };
         #[cfg(not(feature = "vst"))]
         let plugins = false;
         self.load.held_edit = Some(HeldEdit {
             source: source.to_owned(),
-            mini,
+            language,
             rewind,
             mark: self.next_install.take(),
             followed,
@@ -381,11 +384,11 @@ impl StudioEngine {
     /// playing, [`Self::advance_held_edit`] lands the edit when its copies
     /// are ready, and [`Self::take_launch_outcome`] answers it then. The
     /// edit keeps its from-zero request and its install mark.
-    pub(super) fn hold_for_plugins(&mut self, source: &str, mini: bool) -> StudioInstall {
+    pub(super) fn hold_for_plugins(&mut self, source: &str, language: Language) -> StudioInstall {
         self.launch_outcome = None;
         self.load.held_edit = Some(HeldEdit {
             source: source.to_owned(),
-            mini,
+            language,
             rewind: self.session.take_next_from_zero(),
             mark: self.next_install.take(),
             followed: Vec::new(),
@@ -447,7 +450,7 @@ impl StudioEngine {
             self.session.start_next_from_zero();
         }
         self.next_install = held.mark;
-        match self.reload_live(&held.source, held.mini) {
+        match self.reload_live(&held.source, held.language) {
             Ok(Some(install)) => self.launch_outcome = Some(Ok(install)),
             // The session holds the edit for its plugin copies again: the
             // edit keeps its from-zero request and its install mark.
@@ -540,7 +543,11 @@ impl StudioEngine {
     /// gives each copy of the window that did not start, or that faulted,
     /// one new try, and the later looks of a held start give none: see
     /// [`rustel_runtime::Session::plugins_pending_with_tries`].
-    pub(super) fn follow_start(&mut self, source: &str, mini: bool) -> Result<(), RuntimeError> {
+    pub(super) fn follow_start(
+        &mut self,
+        source: &str,
+        language: Language,
+    ) -> Result<(), RuntimeError> {
         self.load.installed = self.followed_in_first_window(source)?;
         #[cfg(feature = "vst")]
         {
@@ -553,7 +560,7 @@ impl StudioEngine {
                 if self.session.plugins_returning() > 0 {
                     self.load.start_returning = Some(Instant::now());
                 }
-                if self.plays_plugins(source, mini) {
+                if self.plays_plugins(source, language) {
                     let now = self.device_time();
                     self.session.with_panic_recovery(now, |session| {
                         Ok(session.plugins_pending_with_tries(
@@ -566,15 +573,15 @@ impl StudioEngine {
             }
         }
         #[cfg(not(feature = "vst"))]
-        let _ = mini;
+        let _ = language;
         self.load.start_held = self.waits_for_sounds()
             && (self.loading_among(&self.load.installed) || self.load.start_plugins > 0);
         Ok(())
     }
 
     /// Follow what an edit's text names once it is installed.
-    pub(super) fn follow_edit(&mut self, source: &str, mini: bool) {
-        self.load.installed = self.followed_in_text(source, mini);
+    pub(super) fn follow_edit(&mut self, source: &str, language: Language) {
+        self.load.installed = self.followed_in_text(source, language);
     }
 
     /// One turn of a held start: the layout reaches the display so its
@@ -646,7 +653,7 @@ impl StudioEngine {
     pub(super) fn replace_held_start(
         &mut self,
         source: &str,
-        mini: bool,
+        language: Language,
     ) -> Result<StudioInstall, RuntimeError> {
         let mark = self.next_install.take();
         let transport = self.session.transport();
@@ -664,7 +671,7 @@ impl StudioEngine {
         self.session.set_plugin_document(mark.document);
         let generation =
             self.session
-                .reload_at_cancellable(source, mini, now, transport.stopped_flag())?;
+                .reload_at_cancellable(source, language, now, transport.stopped_flag())?;
         // The held text never sounded, so its lead does not count. The look
         // of the first window of `source` gives the lead again.
         #[cfg(feature = "vst")]
@@ -681,7 +688,7 @@ impl StudioEngine {
         live.audition_owned = false;
         self.warm_source(source, STARTUP_SAMPLE_WARM_BUDGET)?;
         self.note_install_for_played(generation, mark.preview, source);
-        self.follow_start(source, mini)?;
+        self.follow_start(source, language)?;
         #[cfg(feature = "vst")]
         if self.session.plugin_lead() > 0.0 {
             self.session.finish_transport_start_at(anchor);
@@ -935,7 +942,7 @@ pub(super) mod tests {
                 rustel_runtime::samples::SampleLibrary::with_loading_sample_for_test("held"),
             ));
             engine
-                .evaluate("setcps(0.5)\n$: s(\"held\").fast(2)", false)
+                .evaluate("setcps(0.5)\n$: s(\"held\").fast(2)", Language::Strudel)
                 .expect("score whose sample is loading");
 
             let mut monitor = EnginePressureMonitor::default();
@@ -958,7 +965,9 @@ pub(super) mod tests {
                     "setcps(0.5)\n$: note(\"c{}\").s(\"held\").fast(4)",
                     spam % 8
                 );
-                engine.evaluate(&snippet, false).expect("preview install");
+                engine
+                    .evaluate(&snippet, Language::Strudel)
+                    .expect("preview install");
                 for _ in 0..6 {
                     engine
                         .tick_at(Duration::from_millis(2), accepted)
@@ -1066,7 +1075,7 @@ pub(super) mod tests {
                 .bind_audio_confirmations(device.confirmations())
                 .expect("bind the silent output");
             engine
-                .start_on(device, source, false, false)
+                .start_on(device, source, Language::Strudel, false)
                 .expect("the start")
         }
 
@@ -1175,7 +1184,7 @@ pub(super) mod tests {
             let device = engine.piano_output.take().expect("parked output");
             engine.session.transport().start();
             let resumed = engine
-                .start_on(device, "s(\"kick\")", false, true)
+                .start_on(device, "s(\"kick\")", Language::Strudel, true)
                 .expect("restart");
             assert!(engine.live.as_ref().unwrap().device.stop_pending());
             assert!(matches!(
@@ -1245,7 +1254,7 @@ pub(super) mod tests {
                     .bind_audio_confirmations(device.confirmations())
                     .expect("bind the silent output");
                 let install = engine
-                    .start_on(device, source, false, false)
+                    .start_on(device, source, Language::Strudel, false)
                     .expect("the start");
                 let look = looks.then_some(install.generation);
                 assert_eq!(engine.session.plugin_look_for_test(), look, "{source}");
@@ -1262,7 +1271,9 @@ pub(super) mod tests {
             start(&mut engine, "s(\"sine\")");
             turns_for(&mut engine, Duration::from_millis(100));
             engine.start_next_from_zero();
-            let rewind = engine.evaluate("s(\"kick\")", false).expect("the rewind");
+            let rewind = engine
+                .evaluate("s(\"kick\")", Language::Strudel)
+                .expect("the rewind");
             let mut sent = turns_for(&mut engine, Duration::from_millis(300));
             let audible =
                 |engine: &StudioEngine| engine.live.as_ref().expect("playing").device.generation();
@@ -1408,7 +1419,7 @@ pub(super) mod tests {
             let library = loading_kick();
             let mut engine = studio(LoadMode::Wait, &library);
             start(&mut engine, "s(\"sine\")");
-            assert!(engine.hold_update("s(\"kick\")", false, false));
+            assert!(engine.hold_update("s(\"kick\")", Language::Strudel, false));
             engine.request_stop();
             assert!(matches!(
                 engine.take_launch_outcome(),
@@ -1425,7 +1436,7 @@ pub(super) mod tests {
             let mut engine = studio(LoadMode::Wait, &library);
             start(&mut engine, "s(\"sine\")");
             turns_for(&mut engine, Duration::from_millis(100));
-            assert!(engine.hold_update("s(\"kick\")", false, false));
+            assert!(engine.hold_update("s(\"kick\")", Language::Strudel, false));
             turns_for(&mut engine, Duration::from_millis(200));
             assert_eq!(engine.active_source(), Some("s(\"sine\")"));
             assert!(engine.take_launch_outcome().is_none());
@@ -1444,7 +1455,7 @@ pub(super) mod tests {
             let library = loading_kick();
             let mut engine = studio(LoadMode::Async, &library);
             start(&mut engine, "s(\"sine\")");
-            assert!(!engine.hold_update("s(\"kick\")", false, false));
+            assert!(!engine.hold_update("s(\"kick\")", Language::Strudel, false));
         }
 
         /// An edit that needs no new sound is never delayed: a value changed, a
@@ -1460,13 +1471,20 @@ pub(super) mod tests {
                 "s(\"sine\").gain(slider(0.4, 0, 1))",
                 "s(\"sine\")\nosc(10).out()",
             ] {
-                assert!(!engine.hold_update(edit, false, false), "{edit}");
+                assert!(
+                    !engine.hold_update(edit, Language::Strudel, false),
+                    "{edit}"
+                );
             }
 
             let mut engine = studio(LoadMode::Wait, &library);
             start(&mut engine, "s(\"<sine sine kick>\")");
             assert!(!engine.start_is_held(), "the kick is past the first window");
-            assert!(!engine.hold_update("s(\"<sine sine kick>\").gain(0.5)", false, false));
+            assert!(!engine.hold_update(
+                "s(\"<sine sine kick>\").gain(0.5)",
+                Language::Strudel,
+                false
+            ));
         }
 
         /// The lock of every test that uses the fixture plugins of the one
@@ -1544,7 +1562,7 @@ pub(super) mod tests {
                 .bind_audio_confirmations(device.confirmations())
                 .expect("bind the silent output");
             engine
-                .start_on(device, source, false, false)
+                .start_on(device, source, Language::Strudel, false)
                 .expect("the start");
             turn_until(engine, "the copies of the start", |engine| {
                 !engine.start_is_held()
@@ -1581,7 +1599,7 @@ $: s("supersaw").seg(16).vst("rustel fixture", {gain: 0.1})"#;
                 source.replace(".seg(16)", ".seg(8).gain(0.5)"),
                 source.replace(".seg(16)", ".seg(16).orbit(2)"),
             ] {
-                let install = engine.evaluate(&edit, false).expect("an edit");
+                let install = engine.evaluate(&edit, Language::Strudel).expect("an edit");
                 assert!(!install.held, "{edit}");
                 assert_eq!(copies(), built, "{edit}");
             }
@@ -1626,7 +1644,7 @@ $: s("supersaw").seg(16).vst("rustel fixture", {gain: 0.1})"#;
                 let mut engine = studio(LoadMode::Wait, &library);
                 start_with_plugins(&mut engine, playing);
                 let built = copies();
-                let install = engine.evaluate(&edit, false).expect("an edit");
+                let install = engine.evaluate(&edit, Language::Strudel).expect("an edit");
                 assert!(!install.held, "{edit}");
                 assert_eq!(engine.active_source(), Some(edit.as_str()));
                 rustel_runtime::vst::host().wait_idle();
@@ -1635,7 +1653,12 @@ $: s("supersaw").seg(16).vst("rustel fixture", {gain: 0.1})"#;
             let mut engine = studio(LoadMode::Async, &library);
             start_with_plugins(&mut engine, playing);
             let edit = playing.replace("gain: 0.1", "preset: \"Soft\"");
-            assert!(!engine.evaluate(&edit, false).expect("an edit").held);
+            assert!(
+                !engine
+                    .evaluate(&edit, Language::Strudel)
+                    .expect("an edit")
+                    .held
+            );
             // A launch builds its copy during the countdown, and nothing waits
             // for it. The countdown reads the text one time: the console line of
             // the text comes out one time. Past cycle 0, the line of the launch
@@ -1649,7 +1672,7 @@ $: s("supersaw").seg(16).vst("rustel fixture", {gain: 0.1})"#;
             let launch = format!(
                 "const until = Date.now() + 300; while (Date.now() < until) {{}}\nconsole.log('read')\n{edit}\n$: s(\"sine\").vst(\"rustel fixture\")"
             );
-            let armed = engine.arm_launch(&launch, false, 4.0, false);
+            let armed = engine.arm_launch(&launch, Language::Strudel, 4.0, false);
             let armed = armed.expect("arm").expect("a countdown");
             // The prepare takes 300 ms. The countdown counts from after it.
             let shown = engine.snapshot().launch.expect("a countdown");
@@ -1706,8 +1729,10 @@ $: s("supersaw").seg(16)"#;
 
             for orbit in [2, 1, 2, 1] {
                 let incoming = source.replace(".orbit(1)", &format!(".orbit({orbit})"));
-                assert!(!engine.hold_update(&incoming, false, false));
-                let install = engine.evaluate(&incoming, false).expect("orbit edit");
+                assert!(!engine.hold_update(&incoming, Language::Strudel, false));
+                let install = engine
+                    .evaluate(&incoming, Language::Strudel)
+                    .expect("orbit edit");
                 assert!(!install.held);
                 turn_until(
                     &mut engine,
@@ -1735,7 +1760,7 @@ $: s("supersaw").seg(16)"#;
             });
             let played = slots.lock().unwrap().clone();
             let incoming = r#"s("kick*16").vst("Rustel Fixture", {preset: "Soft"})"#;
-            assert!(engine.hold_update(incoming, false, false));
+            assert!(engine.hold_update(incoming, Language::Strudel, false));
             turn_until(&mut engine, "the copy of the held edit", |engine| {
                 assert!(in_play(engine, &played));
                 !engine.session.waits_for_plugins(incoming)
@@ -1772,13 +1797,13 @@ $: s("supersaw").seg(16)"#;
             let library = loading_kick();
             let mut engine = studio(LoadMode::Wait, &library);
             start(&mut engine, "s(\"sine\")");
-            assert!(engine.hold_update("s(\"kick\")", false, false));
+            assert!(engine.hold_update("s(\"kick\")", Language::Strudel, false));
             engine.cancel_pending_launch();
             assert!(matches!(
                 engine.take_launch_outcome(),
                 Some(Err(RuntimeError::Cancelled))
             ));
-            assert!(engine.hold_update("s(\"kick\").gain(0.5)", false, false));
+            assert!(engine.hold_update("s(\"kick\").gain(0.5)", Language::Strudel, false));
             library.finish_loading_sample_for_test();
             turn_until(&mut engine, "the newer edit", |engine| {
                 engine.active_source() == Some("s(\"kick\").gain(0.5)")
@@ -1794,7 +1819,7 @@ $: s("supersaw").seg(16)"#;
             start(&mut engine, "s(\"sine\")");
             turns_for(&mut engine, Duration::from_millis(100));
             let armed = engine
-                .arm_launch("s(\"kick\")", false, 0.25, false)
+                .arm_launch("s(\"kick\")", Language::Strudel, 0.25, false)
                 .expect("arm")
                 .expect("a line");
             let first_line = armed.boundary_cycle;
@@ -1825,7 +1850,7 @@ $: s("supersaw").seg(16)"#;
             start(&mut engine, "silence");
             engine.live.as_mut().expect("playing").audition_owned = true;
             engine.audition_horizon_frame = 0;
-            assert!(engine.hold_update("s(\"kick\")", false, false));
+            assert!(engine.hold_update("s(\"kick\")", Language::Strudel, false));
             turns_for(&mut engine, Duration::from_millis(300));
             assert!(
                 engine.is_playing() && !engine.is_stopping(),
@@ -1893,13 +1918,13 @@ $: s("supersaw").seg(16)"#;
             let mut engine = studio(LoadMode::Async, &library);
             let source = "s(\"bd\").bank(\"tr909\")";
             assert_eq!(
-                engine.followed_in_text(source, false),
+                engine.followed_in_text(source, Language::Strudel),
                 [Followed::Named {
                     name: "tr909_bd".into(),
                     n: 0.0
                 }]
             );
-            engine.follow_edit(source, false);
+            engine.follow_edit(source, Language::Strudel);
             super::tests::play_silently(&mut engine);
             let cue = engine.loading_cue().expect("the banked kick is loading");
             assert_eq!(cue.total, 1);
@@ -1922,7 +1947,7 @@ $: s("supersaw").seg(16)"#;
             ]));
             let mut engine = studio(LoadMode::Wait, &library);
             start(&mut engine, "s(\"sine\")");
-            assert!(engine.hold_update("s(\"kick\")", false, false));
+            assert!(engine.hold_update("s(\"kick\")", Language::Strudel, false));
             assert_eq!(
                 library.queued_loads_for_test(),
                 (1, 0),
@@ -1930,7 +1955,7 @@ $: s("supersaw").seg(16)"#;
             );
             engine.cancel_pending_launch();
             engine
-                .arm_launch("s(\"snare\")", false, 1.0, false)
+                .arm_launch("s(\"snare\")", Language::Strudel, 1.0, false)
                 .expect("arm")
                 .expect("a line");
             assert_eq!(library.queued_loads_for_test(), (2, 0), "so does the snare");
@@ -1939,7 +1964,7 @@ $: s("supersaw").seg(16)"#;
             let mut engine = studio(LoadMode::Async, &library);
             start(&mut engine, "s(\"sine\")");
             engine
-                .arm_launch("s(\"snare\")", false, 1.0, false)
+                .arm_launch("s(\"snare\")", Language::Strudel, 1.0, false)
                 .expect("arm")
                 .expect("a line");
             turn(&mut engine);
@@ -1994,9 +2019,12 @@ $: s("supersaw").seg(16)"#;
                 "$: s(\"sine\")\n_$: stack(\n  s(\"sine\"),\n  // kick\n\n  s(\"kick\"),\n)",
                 "$: s(\"kick\").bank(\"other\")",
             ] {
-                assert!(!engine.hold_update(edit, false, false), "{edit}");
+                assert!(
+                    !engine.hold_update(edit, Language::Strudel, false),
+                    "{edit}"
+                );
             }
-            assert!(engine.hold_update("$: s(\"kick\")", false, false));
+            assert!(engine.hold_update("$: s(\"kick\")", Language::Strudel, false));
         }
 
         /// A bank keyed by note stands for every key: the edit lands once the
@@ -2010,7 +2038,7 @@ $: s("supersaw").seg(16)"#;
             let mut engine = studio(LoadMode::Wait, &library);
             start(&mut engine, "s(\"sine\")");
             let edit = "note(\"c2 c4\").s(\"keys\")";
-            assert!(engine.hold_update(edit, false, false));
+            assert!(engine.hold_update(edit, Language::Strudel, false));
             let cue = engine.snapshot().loading.expect("the keys load");
             assert_eq!((cue.settled, cue.total), (0, 2));
 
@@ -2042,7 +2070,7 @@ $: s("supersaw").seg(16)"#;
             let spec = "http://127.0.0.1:9/kit.json";
             let edit = format!("samples('{spec}')\n$: s(\"kit_bd\")");
             assert_eq!(library.samples_source_state(spec), None);
-            assert!(engine.hold_update(&edit, false, false));
+            assert!(engine.hold_update(&edit, Language::Strudel, false));
             assert_eq!(
                 library.samples_source_state(spec),
                 Some(rustel_runtime::samples::SourceState::Loading),
@@ -2073,13 +2101,13 @@ $: s("supersaw").seg(16)"#;
             start(&mut engine, "s(\"kick\")");
             turns_for(&mut engine, Duration::from_millis(50));
             let generation = engine.generation();
-            assert!(engine.evaluate("s(\"kick\"", false).is_err());
+            assert!(engine.evaluate("s(\"kick\"", Language::Strudel).is_err());
             assert!(engine.start_is_held(), "the held start stays");
             assert_eq!(engine.generation(), generation);
             assert_eq!(engine.active_source(), Some("s(\"kick\")"));
 
             let install = engine
-                .evaluate("s(\"kick\").gain(0.8)", false)
+                .evaluate("s(\"kick\").gain(0.8)", Language::Strudel)
                 .expect("a good update");
             assert!(engine.start_is_held(), "it waits for its own first window");
             assert_eq!(
@@ -2141,7 +2169,7 @@ $: s("supersaw").seg(16)"#;
                 tests::hold_clock(&engine, true);
                 let anchor = anchor_of(&engine);
                 engine
-                    .evaluate("s(\"kick\")", false)
+                    .evaluate("s(\"kick\")", Language::Strudel)
                     .expect("an update with no plugin");
                 assert!(engine.start_is_held(), "it waits for its kick");
                 assert_eq!(engine.session.plugin_lead(), 0.0);
@@ -2153,7 +2181,9 @@ $: s("supersaw").seg(16)"#;
                 // loaded, and an update through the Delay.
                 tests::hold_clock(&engine, true);
                 let anchor = anchor_of(&engine);
-                engine.evaluate(update, false).expect("the update");
+                engine
+                    .evaluate(update, Language::Strudel)
+                    .expect("the update");
                 assert!(!engine.start_is_held(), "the update goes on at once");
                 let zero = engine.session.cycle_at_time(anchor + 480.0 / 48_000.0);
                 assert!(zero.abs() < 1e-9, "cycle zero 480 frames after: {zero}");
@@ -2177,7 +2207,7 @@ $: s("supersaw").seg(16)"#;
             turns_for(&mut engine, Duration::from_millis(50));
             assert!(engine.start_is_held());
             engine
-                .evaluate("s(\"kick\").gain(0.8)", false)
+                .evaluate("s(\"kick\").gain(0.8)", Language::Strudel)
                 .expect("the update");
             let kick = library.finish_loading_sample_for_test();
             turn_until(&mut engine, "the kick", |engine| {
@@ -2373,7 +2403,7 @@ $: s("supersaw").seg(16)"#;
                 .evaluate_prebake_guarded(setup, &std::sync::atomic::AtomicBool::new(false))
                 .expect("a setup");
             let fired = format!("{playing}.gain(0.5)");
-            let armed = engine.arm_launch(&fired, false, 0.25, false);
+            let armed = engine.arm_launch(&fired, Language::Strudel, 0.25, false);
             assert!(armed.expect("arm").is_some());
             let deadline = Instant::now() + Duration::from_secs(10);
             let install = loop {
@@ -2388,7 +2418,7 @@ $: s("supersaw").seg(16)"#;
             };
             let next = r#"$: s("sine").gain(0.5)
 $: soft(s("sine"))"#;
-            let armed = engine.arm_launch(next, false, 0.25, false);
+            let armed = engine.arm_launch(next, Language::Strudel, 0.25, false);
             assert!(armed.expect("arm").is_some());
             assert!(engine.session.plugins_waited_for(next).is_none());
             let published =

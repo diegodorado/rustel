@@ -26,7 +26,7 @@ use rustel_runtime::ScoreMqttAccess;
 #[cfg(feature = "osc")]
 use rustel_runtime::ScoreOscAccess;
 use rustel_runtime::{
-    AccelerationPreference, CapabilityReportContext, CapabilityReportV1, RenderFormat,
+    AccelerationPreference, CapabilityReportContext, CapabilityReportV1, Language, RenderFormat,
     RuntimeError, ScoreSampleAccess, Session, SessionConfig, out, outln, product, sample_cache_dir,
     terminal_text,
 };
@@ -1205,8 +1205,9 @@ enum Command {
     /// Open the native modeless terminal studio.
     ///
     /// The score is edited and visualized in-process; F5 updates and plays,
-    /// F8 stops, and Ctrl+S also updates. A missing `.strudel` file opens as a
-    /// new score. Any other missing path opens as a new set folder.
+    /// F8 stops, and Ctrl+S also updates. A missing `.strudel`, `.mondo`,
+    /// `.tidal` or `.mini` file opens as a new score in that language. Any
+    /// other missing path opens as a new set folder.
     #[cfg(feature = "studio")]
     Studio {
         /// A set folder, or a score to open with its folder as the set.
@@ -1217,9 +1218,11 @@ enum Command {
         /// Initial cycles per second; evaluated score settings may replace it.
         #[arg(long, default_value_t = 0.5)]
         cps: f64,
-        /// Treat the whole editor buffer as mini-notation.
-        #[arg(long)]
-        mini: bool,
+        /// The language of a new set's first scene: `strudel`, `mini`,
+        /// `mondo` or `tidal`. A new score path's extension names it instead;
+        /// otherwise Settings' default language names it.
+        #[arg(long, value_name = "LANG")]
+        lang: Option<Language>,
         /// Colour theme: a built-in name, a name under the user theme
         /// directory, or a path to a theme file. Defaults to $RUSTEL_THEME.
         #[arg(long, value_name = "NAME")]
@@ -1527,13 +1530,25 @@ enum Command {
 
 #[derive(Clone, Debug, clap::Args)]
 struct SourceInput {
-    /// Path to a JS score source file.
+    /// Path to a score file. A `.mondo`, `.tidal` or `.mini` file is read in
+    /// that language; any other is Strudel.
     file: Option<PathBuf>,
     /// Inline score expression: JavaScript, with mini-notation inside quotes.
     #[arg(short = 'e', long = "eval")]
     eval: Option<String>,
     #[command(flatten)]
     sample_access: SampleAccessArgs,
+}
+
+impl SourceInput {
+    /// The language of the score, from its file's extension. An expression,
+    /// stdin, or a file with another extension is Strudel.
+    fn language(&self) -> Language {
+        self.file
+            .as_deref()
+            .and_then(Language::of_path)
+            .unwrap_or_default()
+    }
 }
 
 #[derive(Clone, Debug, Default, clap::Args)]
@@ -2320,7 +2335,7 @@ fn run_command(
         Command::Studio {
             file,
             cps,
-            mini,
+            lang,
             link,
             theme,
             list_themes,
@@ -2393,7 +2408,7 @@ fn run_command(
             rustel_runtime::vst::scan_in_background();
             rustel_studio::run(rustel_studio::StudioOptions {
                 path: file,
-                mini,
+                lang,
                 session,
                 theme,
                 output,
@@ -2595,13 +2610,9 @@ fn run_command(
                 }
                 session.sample_library().cloned()
             };
-            // A score is JavaScript with mini-notation inside quotes, so
-            // `check_score` lints it with `mini` false.
-            //
             // The static lint does not run the score. It cannot see a name
             // that fails to resolve only at evaluation, or a score that
-            // throws. The dry evaluation in `check_score` catches those,
-            // with the mini-notation compatibility fallback disabled.
+            // throws. The dry evaluation in `check_score` catches those.
             // A prebake that fails is a finding of the check, reported in
             // its list and its JSON, not an error before them.
             let (context, prebake_error) = match load_prebake(&mut session, prebake.as_deref()) {
@@ -2610,6 +2621,7 @@ fn run_command(
             };
             let mut check = rustel_runtime::score_check::check_score_with(
                 &source,
+                input.language(),
                 library.as_deref(),
                 &mut session,
                 &EVALUATION_CANCELLED,
@@ -2632,7 +2644,9 @@ fn run_command(
                         line: None,
                     });
             }
-            let score_outline = outline.then(|| rustel_runtime::outline(&source));
+            // The outline reads JavaScript: a score in another language has none.
+            let score_outline = (outline && input.language() == Language::Strudel)
+                .then(|| rustel_runtime::outline(&source));
             let diagnostics = &check.diagnostics;
             let problems = diagnostics
                 .iter()
@@ -2813,18 +2827,13 @@ fn run_command(
             let context = load_prebake(&mut session, prebake.as_deref())?;
             // Check sound names only in `check`, which has the sample library.
             if let Some(reason) =
-                rustel_runtime::lint::rejection_with(&source, false, None, &context)
+                rustel_runtime::lint::rejection_with(&source, input.language(), None, &context)
             {
                 return Err(RuntimeError::Js(reason));
             }
-            // Unlike every other command's `load_source`, a query refuses the
-            // mini-notation compatibility fallback: strudel.cc has no such
-            // recovery, so a score that fails JavaScript evaluation is an
-            // error to report, not a source to reinterpret as bare
-            // mini-notation and query anyway.
             #[cfg(feature = "device-audio")]
             session.consume_audio_confirmations();
-            session.evaluate_no_fallback_cancellable(&source, &EVALUATION_CANCELLED)?;
+            session.evaluate_cancellable(&source, input.language(), &EVALUATION_CANCELLED)?;
             let failures = sample_import_failures(&source, &mut session);
             if let Some(reason) = rustel_runtime::lint::rejection_of(&source, &failures.placed)
                 .or_else(|| (!failures.unplaced.is_empty()).then(|| failures.unplaced.join("; ")))
@@ -4175,7 +4184,7 @@ fn load_musician_sources(
     let score = read_source(input)?;
     #[cfg(feature = "device-audio")]
     session.consume_audio_confirmations();
-    session.evaluate_playable_cancellable(&score, cancellation)?;
+    session.evaluate_playable_cancellable(&score, input.language(), cancellation)?;
     Ok(LoadedLiveSources { score, prebake })
 }
 
@@ -4185,7 +4194,7 @@ fn load_watch_score(
     cancellation: &std::sync::atomic::AtomicBool,
 ) -> Result<(LoadedLiveSources, Option<RuntimeError>), RuntimeError> {
     let score = read_source(input)?;
-    let error = evaluate_source(session, &score, cancellation).err();
+    let error = evaluate_source(session, &score, input.language(), cancellation).err();
     Ok((
         LoadedLiveSources {
             score,
@@ -4233,7 +4242,7 @@ fn load_watch_musician_sources(
             String::new()
         }
     };
-    let error = match evaluate_source(session, &score, cancellation).err() {
+    let error = match evaluate_source(session, &score, input.language(), cancellation).err() {
         // The evaluation error is the more specific one when both happened.
         Some(error) => Some(error),
         None => startup_error,
@@ -4262,14 +4271,12 @@ fn read_source(input: &SourceInput) -> Result<String, RuntimeError> {
 fn evaluate_source(
     session: &mut Session,
     source: &str,
+    language: Language,
     cancellation: &std::sync::atomic::AtomicBool,
 ) -> Result<(), RuntimeError> {
     #[cfg(feature = "device-audio")]
     session.consume_audio_confirmations();
-    // A full score is JavaScript here; quoted mini-notation strings are
-    // compiled natively during evaluation, and a JS failure on a bare
-    // pattern falls back to the Rust mini parser.
-    session.evaluate_cancellable(source, cancellation)
+    session.evaluate_cancellable(source, language, cancellation)
 }
 
 fn load_source(
@@ -4278,7 +4285,7 @@ fn load_source(
     cancellation: &std::sync::atomic::AtomicBool,
 ) -> Result<String, RuntimeError> {
     let source = read_source(input)?;
-    evaluate_source(session, &source, cancellation)?;
+    evaluate_source(session, &source, input.language(), cancellation)?;
     Ok(source)
 }
 
@@ -7142,7 +7149,7 @@ mod tests {
 
     #[test]
     fn unwatched_slider_control_cutover_publishes_the_device_generation() {
-        use rustel_runtime::WatchLanguage;
+        use rustel_runtime::Language;
         use std::sync::atomic::{AtomicU64, Ordering};
 
         // The slider rides a SOUNDING pattern. A bare `slider(...)` lane
@@ -7160,7 +7167,7 @@ mod tests {
         let mut producer =
             rustel_runtime::LiveFileProducer::from_loaded_sources_with_prebake_floor(
                 "unused.strudel",
-                WatchLanguage::JavaScript,
+                Language::Strudel,
                 source,
                 None,
                 std::time::Duration::ZERO,
@@ -7220,7 +7227,7 @@ mod tests {
 
     #[test]
     fn output_recycle_requeries_from_new_rate_lead_and_refills_before_cutover() {
-        use rustel_runtime::WatchLanguage;
+        use rustel_runtime::Language;
 
         let source = "note('c4').fast(16)";
         let mut session = Session::new().expect("session");
@@ -7231,7 +7238,7 @@ mod tests {
         let mut producer =
             rustel_runtime::LiveFileProducer::from_loaded_sources_with_prebake_floor(
                 "unused.strudel",
-                WatchLanguage::JavaScript,
+                Language::Strudel,
                 source,
                 None,
                 std::time::Duration::ZERO,
@@ -7301,7 +7308,7 @@ mod tests {
 
     #[test]
     fn failed_slider_prefill_can_be_corrected_from_the_audible_layout() {
-        use rustel_runtime::WatchLanguage;
+        use rustel_runtime::Language;
 
         let source = r#"note("c4").fast(slider(8, 1, 10000000, 1))"#;
         let mut session = Session::new().expect("session");
@@ -7312,7 +7319,7 @@ mod tests {
         let mut producer =
             rustel_runtime::LiveFileProducer::from_loaded_sources_with_prebake_floor(
                 "unused.strudel",
-                WatchLanguage::JavaScript,
+                Language::Strudel,
                 source,
                 None,
                 std::time::Duration::ZERO,
@@ -7407,7 +7414,7 @@ mod tests {
 
     #[test]
     fn explicit_prebake_reaches_the_live_producer() {
-        use rustel_runtime::{ReloadStatus, WatchLanguage, WatchPoll, WatchTarget};
+        use rustel_runtime::{Language, ReloadStatus, WatchPoll, WatchTarget};
 
         let temp = TempDir::new("live-prebake-assembly");
         let score = temp.0.join("song.strudel");
@@ -7428,7 +7435,7 @@ mod tests {
         let generation = session.generation();
         let mut producer = build_live_producer(
             &score,
-            WatchLanguage::JavaScript,
+            Language::Strudel,
             &loaded,
             std::time::Duration::from_millis(100),
             std::time::Duration::from_millis(20),
@@ -7505,7 +7512,7 @@ mod tests {
         let WatchPoll::Event(ref event) = installed.watch else {
             panic!("product score was not watched: {installed:?}");
         };
-        assert_eq!(event.target, WatchTarget::Score(WatchLanguage::JavaScript));
+        assert_eq!(event.target, WatchTarget::Score(Language::Strudel));
         assert_eq!(event.status, ReloadStatus::Installed);
         assert_eq!(published, [generation + 1]);
         let current = session
@@ -7520,7 +7527,7 @@ mod tests {
 
     #[test]
     fn watched_ui_layout_recovers_from_an_invalid_startup_score() {
-        use rustel_runtime::{ReloadStatus, WatchLanguage, WatchPoll};
+        use rustel_runtime::{Language, ReloadStatus, WatchPoll};
 
         let temp = TempDir::new("ui-invalid-startup");
         let score = temp.0.join("song.strudel");
@@ -7543,7 +7550,7 @@ mod tests {
 
         let mut producer = build_live_producer(
             &score,
-            WatchLanguage::JavaScript,
+            Language::Strudel,
             &loaded,
             std::time::Duration::from_millis(100),
             std::time::Duration::from_millis(20),
@@ -7618,7 +7625,7 @@ mod tests {
     #[cfg(feature = "vst")]
     #[test]
     fn a_save_says_waiting_until_its_plugin_copy_is_ready() {
-        use rustel_runtime::{ReloadStatus, WatchLanguage, WatchPoll};
+        use rustel_runtime::{Language, ReloadStatus, WatchPoll};
 
         let temp = TempDir::new("plugin-save");
         let plugins = temp.0.join("plugins");
@@ -7657,7 +7664,7 @@ mod tests {
         session.attach_instruments(&device);
         let mut producer = build_live_producer(
             &score,
-            WatchLanguage::JavaScript,
+            Language::Strudel,
             &loaded,
             std::time::Duration::from_millis(100),
             std::time::Duration::from_millis(20),

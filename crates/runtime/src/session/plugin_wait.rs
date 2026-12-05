@@ -230,7 +230,7 @@ impl Session {
     pub fn reload_live<F>(
         &mut self,
         source: &str,
-        mini: bool,
+        language: Language,
         cancellation: &AtomicBool,
         mut clock: F,
     ) -> Result<LiveReload, RuntimeError>
@@ -247,7 +247,7 @@ impl Session {
             let mut next_clock = || first_clock.take().unwrap_or_else(&mut clock);
             session.reload_with_clock_cancellable_guarded(
                 source,
-                mini,
+                language,
                 cancellation,
                 true,
                 &mut next_clock,
@@ -288,7 +288,7 @@ impl Session {
     pub fn prepare_reload<F>(
         &mut self,
         source: &str,
-        mini: bool,
+        language: Language,
         from_cycle: f64,
         cancellation: &AtomicBool,
         mut clock: F,
@@ -302,18 +302,26 @@ impl Session {
         }
         // A mini score has no plugin, and a session with no live output
         // plans no chain.
-        if mini || !self.plugins_live() {
+        if language == Language::Mini || !self.plugins_live() {
             return Ok(false);
         }
         let now = clock();
         self.with_panic_recovery(now, |session| {
-            session.prepare_reload_guarded(source, from_cycle, cancellation, now, &mut clock)
+            session.prepare_reload_guarded(
+                source,
+                language,
+                from_cycle,
+                cancellation,
+                now,
+                &mut clock,
+            )
         })
     }
 
     fn prepare_reload_guarded(
         &mut self,
         source: &str,
+        language: Language,
         from_cycle: f64,
         cancellation: &AtomicBool,
         now: f64,
@@ -331,7 +339,7 @@ impl Session {
             source,
             SCORE_CPU_BUDGET,
             cancellation,
-            false,
+            language,
             NoPatternPolicy::InstallSilence,
         );
         self.record_producer_phase(ProducerPhase::Evaluation, evaluation_started.elapsed());
@@ -362,7 +370,7 @@ impl Session {
             }
             // A score with no pattern plays no plugin. It has no plan of its
             // own, so the plan of the text before ends, as at the commit seam.
-            EvaluatedScore::MiniFallback(_) => {
+            EvaluatedScore::Native(..) => {
                 self.forget_plugin_plan();
                 Vec::new()
             }
@@ -1063,17 +1071,17 @@ mod tests {
         let edit = format!("{playing}\n$: note(\"c3\").s(\"sine\").vst(\"rustel fixture\")");
         session.schedule_through(0.1, 0.1).expect("cover");
         let generation = session.generation();
-        let reload = session.reload_live(&edit, false, &stopped, past_the_cover(0.15));
+        let reload = session.reload_live(&edit, Language::Strudel, &stopped, past_the_cover(0.15));
         assert_eq!(reload.expect("edit"), LiveReload::Waiting);
         let hold = session.plugin_hold.as_mut().expect("the wait");
         hold.progress = hold.progress.checked_sub(PLUGIN_WAIT).expect("uptime");
         hold.looked = Instant::now();
         assert!(!session.waits_for_plugins(&edit));
         session.schedule_through(0.2, 0.2).expect("cover");
-        let prepared = session.prepare_reload(&edit, false, 0.0, &stopped, || 0.2);
+        let prepared = session.prepare_reload(&edit, Language::Strudel, 0.0, &stopped, || 0.2);
         assert!(!prepared.expect("prepare after the end"));
         assert!(plugin_lines(&mut session).is_empty());
-        let landed = session.reload_live(&edit, false, &stopped, || 0.25);
+        let landed = session.reload_live(&edit, Language::Strudel, &stopped, || 0.25);
         assert_eq!(
             landed.expect("landing"),
             LiveReload::Installed(generation + 1)
@@ -1091,14 +1099,15 @@ mod tests {
             |notes: &str| format!("\n$: note(\"{notes}\").s(\"sine\").vst(\"rustel fixture\")");
         let sections = format!("{edit}{}{}", part("<c4!16 ~!16>"), part("<~!16 c5!16>"));
         session.schedule_through(0.3, 0.3).expect("cover");
-        let prepared = session.prepare_reload(&sections, false, 16.0, &stopped, || 0.3);
+        let prepared = session.prepare_reload(&sections, Language::Strudel, 16.0, &stopped, || 0.3);
         assert!(prepared.expect("prepare"));
         host.wait_idle();
         let hold = session.plugin_hold.as_mut().expect("the wait");
         hold.pending = 0;
         hold.progress = hold.progress.checked_sub(PLUGIN_WAIT).expect("uptime");
         hold.looked = Instant::now();
-        let landing = session.reload_live(&sections, false, &stopped, past_the_cover(0.35));
+        let landing =
+            session.reload_live(&sections, Language::Strudel, &stopped, past_the_cover(0.35));
         assert_eq!(landing.expect("landing"), LiveReload::Waiting);
         // A look with a copy not ready after a look with each copy ready
         // starts a new wait, with one line. At a new rate no copy is ready.
@@ -1270,7 +1279,9 @@ mod tests {
             turn(&mut session, 5.0, mode);
         }
         assert_eq!(session.plugin_ahead.next, None, "a restored score");
-        session.reload_at(score, false, 5.0).expect("a commit");
+        session
+            .reload_at(score, Language::Strudel, 5.0)
+            .expect("a commit");
         look_until(&mut session, 5.0, 3, false);
         // A new output starts the looks again at the cycle in play.
         let requery = session.requery_after_output_recycle_at(5.0);
@@ -1345,7 +1356,7 @@ mod tests {
         // The edit gives the copy that did not start its first try at once.
         // The copy in its try gives no line, and the line of the try that
         // fails comes at a turn.
-        let edit = session.reload_live(&tone, false, &stopped, || 0.0);
+        let edit = session.reload_live(&tone, Language::Strudel, &stopped, || 0.0);
         assert!(matches!(edit, Ok(LiveReload::Installed(_))));
         assert_eq!(copies_in(folder.path()), 2, "the copy of the muted lane");
         assert_eq!(plugin_lines(&mut session), [missing]);
@@ -1358,7 +1369,7 @@ mod tests {
         let absent =
             "\n_$: note(\"d3\").s(\"sine\").vst(\"rustel fixture\", { preset: \"absent\" })";
         let held = format!("{tone}{double}{absent}");
-        let edit = session.reload_live(&held, false, &stopped, past_the_cover(0.0));
+        let edit = session.reload_live(&held, Language::Strudel, &stopped, past_the_cover(0.0));
         assert_eq!(edit.expect("a held edit"), LiveReload::Waiting);
         let absent = "vst skipped: Rustel Fixture has no preset with the name 'absent'";
         assert_eq!(plugin_lines(&mut session), [absent]);
@@ -1366,7 +1377,7 @@ mod tests {
         session.cancel_plugin_hold();
         let gone = "\n_$: note(\"f3\").s(\"sine\").vst(\"rustel fixture\", { preset: \"gone\" })";
         let launch = format!("{tone}{gone}");
-        let prepared = session.prepare_reload(&launch, false, 0.0, &stopped, || 0.0);
+        let prepared = session.prepare_reload(&launch, Language::Strudel, 0.0, &stopped, || 0.0);
         assert!(!prepared.expect("prepare"));
         let gone = "vst skipped: Rustel Fixture has no preset with the name 'gone'";
         assert_eq!(plugin_lines(&mut session), [gone]);
@@ -1377,7 +1388,7 @@ mod tests {
             "\n_$: note(\"b3\").s(\"sine\").vsti(\"rustel fixture tone\").mask(\"<0!8 1!8>\")";
         let more = format!("{tone}{double}{later}");
         assert_eq!(session.plugin_ahead.next, Some(Fraction::from(PLAN_CYCLES)));
-        let edit = session.reload_live(&more, false, &stopped, || 0.0);
+        let edit = session.reload_live(&more, Language::Strudel, &stopped, || 0.0);
         assert!(matches!(edit, Ok(LiveReload::Installed(_))), "{edit:?}");
         assert_eq!(session.plugin_ahead.next, None, "a new score");
         assert_eq!(copies_in(folder.path()), 5, "a copy of cycle 8");
@@ -1400,7 +1411,7 @@ mod tests {
             "\n_$: note(\"c3\").s(\"sine\").vst(\"rustel later\")",
         );
         let first = format!("{more}{lanes}");
-        let edit = session.reload_live(&first, false, &stopped, || 0.0);
+        let edit = session.reload_live(&first, Language::Strudel, &stopped, || 0.0);
         assert!(matches!(edit, Ok(LiveReload::Installed(_))));
         host.wait_idle();
         // SAFETY: as above.
@@ -1419,7 +1430,9 @@ mod tests {
         // turn before an edit gives the seam the cover it reads the muted
         // lanes in.
         let kick = "$: s(\"sine\").gain(0)";
-        session.reload_at(kick, false, 0.0).expect("no plugin lane");
+        session
+            .reload_at(kick, Language::Strudel, 0.0)
+            .expect("no plugin lane");
         let steady = LiveQueryBudgetMode::Steady;
         turn(&mut session, 0.0, steady);
         let read_folders = || {
@@ -1438,7 +1451,7 @@ mod tests {
         // A new lane with no plugin makes a new text.
         let quiet = |speed: u8| format!("\n$: s(\"sine\").gain(0).fast({speed})");
         let held = format!("{kick}{muted}{fresh}");
-        let edit = session.reload_live(&held, false, &stopped, past_the_cover(0.0));
+        let edit = session.reload_live(&held, Language::Strudel, &stopped, past_the_cover(0.0));
         assert_eq!(edit.expect("a held edit"), LiveReload::Waiting);
         let copies = copies_in(folder.path());
         let did_not_start =
@@ -1447,7 +1460,7 @@ mod tests {
         // SAFETY: as above.
         unsafe { std::env::remove_var(rustel_vst3_fixture::SLOW_CLASS_ENV) };
         // A prepare of the held text gives no try.
-        let prepared = session.prepare_reload(&held, false, 0.0, &stopped, || 0.0);
+        let prepared = session.prepare_reload(&held, Language::Strudel, 0.0, &stopped, || 0.0);
         prepared.expect("a prepare of the held text");
         host.wait_idle();
         assert!(host.take_errors().is_empty(), "a prepare of the held text");
@@ -1459,7 +1472,7 @@ mod tests {
         // count. An update press tries the copies of the score in play, and
         // not those of the held text.
         assert_eq!(session.retry_plugins(), 0, "an update press");
-        let landed = session.reload_live(&held, false, &stopped, || 0.0);
+        let landed = session.reload_live(&held, Language::Strudel, &stopped, || 0.0);
         assert!(matches!(landed, Ok(LiveReload::Installed(_))), "{landed:?}");
         assert_eq!(copies_in(folder.path()), copies, "the landing");
         session
@@ -1467,7 +1480,7 @@ mod tests {
             .expect("the score in play");
         let again = format!("{held}{}", quiet(2));
         session
-            .reload_with_clock_cancellable(&again, false, &stopped, || 0.0)
+            .reload_with_clock_cancellable(&again, Language::Strudel, &stopped, || 0.0)
             .expect("a door with no hold");
         assert_eq!(copies_in(folder.path()), copies, "a door with no hold");
         let rollback = session.rollback_to_previous_source(0.0);
@@ -1478,7 +1491,9 @@ mod tests {
         let panicked = session.schedule_audio_live_at(0.0, 48_000, reserve, steady);
         assert!(panicked.is_err(), "a turn that panics");
         assert_eq!(copies_in(folder.path()), copies, "a panic replay");
-        session.reload_at(&again, false, 0.0).expect("a reload");
+        session
+            .reload_at(&again, Language::Strudel, 0.0)
+            .expect("a reload");
         assert_eq!(copies_in(folder.path()), copies, "a reload");
         session.plugins_pending(0.0, 1.0, ceiling);
         assert_eq!(copies_in(folder.path()), copies, "a count");
@@ -1486,7 +1501,12 @@ mod tests {
         assert_eq!(copies_in(folder.path()), copies, "a look");
         // A new text gives the copy its first try at once, and the try
         // builds.
-        let edit = session.reload_live(&format!("{again}{}", quiet(3)), false, &stopped, || 0.0);
+        let edit = session.reload_live(
+            &format!("{again}{}", quiet(3)),
+            Language::Strudel,
+            &stopped,
+            || 0.0,
+        );
         assert!(matches!(edit, Ok(LiveReload::Installed(_))), "{edit:?}");
         assert_eq!(copies_in(folder.path()), copies + 1, "the first try");
 
@@ -1494,7 +1514,7 @@ mod tests {
         // a new try only to the copies of the window it looks at.
         let without = format!("{kick}{fresh}");
         session
-            .reload_at(&without, false, 0.0)
+            .reload_at(&without, Language::Strudel, 0.0)
             .expect("no muted lane");
         let refused = presets.join("Refused2.vstpreset");
         std::fs::write(&refused, &bad).expect("preset file");
@@ -1505,11 +1525,13 @@ mod tests {
             "\n_$: note(\"d3\").s(\"sine\").vst(\"rustel fixture\", { preset: \"refused2\" })";
         let with_lane = format!("{without}{muted}");
         turn(&mut session, 0.0, steady);
-        let edit = session.reload_live(&with_lane, false, &stopped, || 0.0);
+        let edit = session.reload_live(&with_lane, Language::Strudel, &stopped, || 0.0);
         assert!(matches!(edit, Ok(LiveReload::Installed(_))), "{edit:?}");
         let copies = copies_in(folder.path());
         assert_eq!(host.take_errors(), [did_not_start]);
-        session.reload_at(&without, false, 0.0).expect("a start");
+        session
+            .reload_at(&without, Language::Strudel, 0.0)
+            .expect("a start");
         session.plugins_pending_with_tries(0.0, 1.0, ceiling);
         assert_eq!(
             copies_in(folder.path()),
@@ -1517,7 +1539,9 @@ mod tests {
             "a key the start does not name"
         );
         assert!(host.take_errors().is_empty(), "a try of a start");
-        session.reload_at(&with_lane, false, 0.0).expect("a start");
+        session
+            .reload_at(&with_lane, Language::Strudel, 0.0)
+            .expect("a start");
         // A count of the score right before gives no try, and the start
         // does not take the count of that look.
         session.plugins_pending(0.0, 1.0, ceiling);
@@ -1537,13 +1561,13 @@ mod tests {
         std::fs::write(&refused, &good).expect("preset file");
         read_folders();
         session.set_plugin_document(2);
-        let edit = session.reload_live(&without, false, &stopped, || 0.0);
+        let edit = session.reload_live(&without, Language::Strudel, &stopped, || 0.0);
         assert!(matches!(edit, Ok(LiveReload::Installed(_))), "{edit:?}");
         assert_eq!(copies_in(folder.path()), copies, "a rest copy");
         session.set_plugin_document(0);
         let back = format!("{with_lane}{}", quiet(2));
         turn(&mut session, 0.0, steady);
-        let edit = session.reload_live(&back, false, &stopped, || 0.0);
+        let edit = session.reload_live(&back, Language::Strudel, &stopped, || 0.0);
         assert!(matches!(edit, Ok(LiveReload::Installed(_))), "{edit:?}");
         assert_eq!(
             copies_in(folder.path()),
@@ -1561,7 +1585,7 @@ mod tests {
             "\n_$: note(\"g3\").s(\"sine\").vst(\"rustel fixture\", { preset: \"refused3\" })";
         let third = format!("{back}{lane}");
         turn(&mut session, 0.0, steady);
-        let edit = session.reload_live(&third, false, &stopped, || 0.0);
+        let edit = session.reload_live(&third, Language::Strudel, &stopped, || 0.0);
         assert!(matches!(edit, Ok(LiveReload::Installed(_))), "{edit:?}");
         host.wait_idle();
         assert_eq!(host.take_errors(), [did_not_start]);
@@ -1569,7 +1593,7 @@ mod tests {
         unsafe { std::env::remove_var(rustel_vst3_fixture::SLOW_CLASS_ENV) };
         turn(&mut session, 0.0, steady);
         let launch = format!("{third}{}", quiet(3));
-        let prepared = session.prepare_reload(&launch, false, 0.0, &stopped, || 0.0);
+        let prepared = session.prepare_reload(&launch, Language::Strudel, 0.0, &stopped, || 0.0);
         prepared.expect("a prepare of a new text");
         host.wait_idle();
         assert_eq!(host.take_errors(), [did_not_start], "the try of a prepare");
@@ -1578,7 +1602,9 @@ mod tests {
         // plays. A try that builds gives the other copy its try at once, so
         // no edit waits for that copy: the seam waits 150 ms at most, and
         // each build takes 300 ms or more.
-        session.reload_at(kick, false, 0.0).expect("no plugin lane");
+        session
+            .reload_at(kick, Language::Strudel, 0.0)
+            .expect("no plugin lane");
         turn(&mut session, 0.0, steady);
         let twice = presets.join("Twice.vstpreset");
         std::fs::write(&twice, &bad).expect("preset file");
@@ -1591,11 +1617,11 @@ mod tests {
             )
         };
         let both = format!("{kick}{}{}", lane("f4"), lane("g4"));
-        let edit = session.reload_live(&both, false, &stopped, past_the_cover(0.0));
+        let edit = session.reload_live(&both, Language::Strudel, &stopped, past_the_cover(0.0));
         assert_eq!(edit.expect("a held edit"), LiveReload::Waiting);
         host.wait_idle();
         assert_eq!(host.take_errors(), [did_not_start; 2]);
-        let landed = session.reload_live(&both, false, &stopped, || 0.0);
+        let landed = session.reload_live(&both, Language::Strudel, &stopped, || 0.0);
         assert!(matches!(landed, Ok(LiveReload::Installed(_))), "{landed:?}");
         std::fs::write(&twice, &good).expect("preset file");
         read_folders();
@@ -1630,7 +1656,12 @@ mod tests {
         let prepared = |slot| host.prepared("rustel fixture", Some("twice"), false, 48_000, slot);
         let ready =
             |answer: &rustel_vst3::Prepared| matches!(answer, rustel_vst3::Prepared::Ready(_));
-        let edit = session.reload_live(&format!("{both}{}", quiet(3)), false, &stopped, || 0.0);
+        let edit = session.reload_live(
+            &format!("{both}{}", quiet(3)),
+            Language::Strudel,
+            &stopped,
+            || 0.0,
+        );
         assert!(matches!(edit, Ok(LiveReload::Installed(_))), "{edit:?}");
         // Each read of a slot answers that its try runs or that it is ready.
         let started = Instant::now();
@@ -1649,7 +1680,12 @@ mod tests {
             );
             std::thread::sleep(Duration::from_millis(1));
         }
-        let edit = session.reload_live(&format!("{both}{}", quiet(4)), false, &stopped, || 0.0);
+        let edit = session.reload_live(
+            &format!("{both}{}", quiet(4)),
+            Language::Strudel,
+            &stopped,
+            || 0.0,
+        );
         assert!(matches!(edit, Ok(LiveReload::Installed(_))), "{edit:?}");
         assert_eq!(copies_in(folder.path()), copies + 2, "2 tries");
         assert!(slots.map(&prepared).iter().all(ready), "the 2 copies");
@@ -1904,7 +1940,7 @@ mod tests {
         let copies = copies_in(folder.path());
         let stopped = AtomicBool::new(false);
         let edit = format!("{score}\n$: s(\"sine\").gain(0).fast(2)");
-        let edit = session.reload_live(&edit, false, &stopped, || 1.0);
+        let edit = session.reload_live(&edit, Language::Strudel, &stopped, || 1.0);
         assert!(matches!(edit, Ok(LiveReload::Installed(_))), "{edit:?}");
         assert_eq!(copies_in(folder.path()), copies + 1, "the first try");
     }
@@ -1962,14 +1998,14 @@ mod tests {
             lines.any(|line| line.kind == SAMPLE_AWAITED_DIAGNOSTIC)
         };
         session.set_plugin_document(2);
-        let reload = session.reload_live(&text, false, &stopped, past_the_cover(0.15));
+        let reload = session.reload_live(&text, Language::Strudel, &stopped, past_the_cover(0.15));
         assert_eq!(reload.expect("the held text"), LiveReload::Waiting);
         assert!(waits(&mut session), "the wait of document 2");
         // A text that throws in document 4 takes the last read. The read of
         // the hold stays.
         session.set_plugin_document(4);
         let typo = format!("{text}\nthrow new Error(\"typo\")");
-        let failed = session.reload_live(&typo, false, &stopped, || 0.15);
+        let failed = session.reload_live(&typo, Language::Strudel, &stopped, || 0.15);
         assert!(failed.is_err(), "the text that throws");
         // The copy is ready, and the next look sees it.
         let ready = |session: &mut Session| {
@@ -1983,7 +2019,7 @@ mod tests {
         // plan of the hold. It lands at once on the copy of the hold.
         session.set_plugin_document(3);
         session.schedule_through(0.2, 0.2).expect("cover");
-        let landed = session.reload_live(&text, false, &stopped, || 0.25);
+        let landed = session.reload_live(&text, Language::Strudel, &stopped, || 0.25);
         assert_eq!(
             landed.expect("landing"),
             LiveReload::Installed(generation + 1)
@@ -1997,20 +2033,20 @@ mod tests {
         let more = format!("{text}\npad: note(\"e3\").s(\"sine\").vst(\"rustel fixture\")");
         session.set_plugin_document(4);
         session.schedule_through(0.3, 0.3).expect("cover");
-        let reload = session.reload_live(&more, false, &stopped, past_the_cover(0.35));
+        let reload = session.reload_live(&more, Language::Strudel, &stopped, past_the_cover(0.35));
         assert_eq!(reload.expect("the held text"), LiveReload::Waiting);
         ready(&mut session);
         session.set_plugin_document(5);
         session.schedule_through(0.4, 0.4).expect("cover");
-        let prepared = session.prepare_reload(&more, false, 0.0, &stopped, || 0.4);
+        let prepared = session.prepare_reload(&more, Language::Strudel, 0.0, &stopped, || 0.4);
         assert!(!prepared.expect("prepare"), "the arm waits");
         assert!(!waits(&mut session), "a wait of the arm");
         // A text that throws in document 5 takes the last read. The plan of
         // the held text stays in 5, so its landing builds no copy.
         let broken = format!("{more}\nthrow new Error(\"typo\")");
-        let failed = session.reload_live(&broken, false, &stopped, || 0.42);
+        let failed = session.reload_live(&broken, Language::Strudel, &stopped, || 0.42);
         assert!(failed.is_err(), "the text that throws");
-        let landed = session.reload_live(&more, false, &stopped, || 0.45);
+        let landed = session.reload_live(&more, Language::Strudel, &stopped, || 0.45);
         assert_eq!(
             landed.expect("landing"),
             LiveReload::Installed(generation + 2)
@@ -2026,14 +2062,14 @@ mod tests {
         let last = format!("{more}\nbass: note(\"g2\").s(\"sine\").vst(\"rustel fixture\")");
         session.set_plugin_document(6);
         session.schedule_through(0.5, 0.5).expect("cover");
-        let reload = session.reload_live(&last, false, &stopped, past_the_cover(0.55));
+        let reload = session.reload_live(&last, Language::Strudel, &stopped, past_the_cover(0.55));
         assert_eq!(reload.expect("the held text"), LiveReload::Waiting);
         assert!(waits(&mut session), "the wait of document 6");
         let cancelled = session.lanes.read(&last);
         session.cancel_plugin_hold();
         session.set_plugin_document(7);
         session.schedule_through(0.6, 0.6).expect("cover");
-        let reload = session.reload_live(&last, false, &stopped, past_the_cover(0.65));
+        let reload = session.reload_live(&last, Language::Strudel, &stopped, past_the_cover(0.65));
         assert_eq!(reload.expect("the held text"), LiveReload::Waiting);
         assert!(waits(&mut session), "the wait of document 7");
         let read = session.lanes.read(&last);
@@ -2048,19 +2084,19 @@ mod tests {
         // first: it lands at once on its copy, with no wait.
         session.set_plugin_document(1);
         session.schedule_through(0.7, 0.7).expect("cover");
-        let played = session.reload_live(kick, false, &stopped, || 0.75);
+        let played = session.reload_live(kick, Language::Strudel, &stopped, || 0.75);
         assert_eq!(played.expect("kick"), LiveReload::Installed(generation + 3));
         session
             .mark_audible_generation(generation + 3)
             .expect("heard");
         session.set_plugin_document(2);
         session.schedule_through(0.8, 0.8).expect("cover");
-        let reload = session.reload_live(&text, false, &stopped, past_the_cover(0.85));
+        let reload = session.reload_live(&text, Language::Strudel, &stopped, past_the_cover(0.85));
         assert_eq!(reload.expect("the held text"), LiveReload::Waiting);
         assert!(waits(&mut session), "the wait of document 2");
         session.set_plugin_document(3);
         session.schedule_through(0.9, 0.9).expect("cover");
-        let landed = session.reload_live(&text, false, &stopped, || 0.95);
+        let landed = session.reload_live(&text, Language::Strudel, &stopped, || 0.95);
         assert_eq!(
             landed.expect("landing"),
             LiveReload::Installed(generation + 4)
@@ -2077,15 +2113,15 @@ mod tests {
         // lanes: the arm waits for no copy, and the text lands.
         session.set_plugin_document(4);
         session.schedule_through(1.0, 1.0).expect("cover");
-        let reload = session.reload_live(&more, false, &stopped, past_the_cover(1.05));
+        let reload = session.reload_live(&more, Language::Strudel, &stopped, past_the_cover(1.05));
         assert_eq!(reload.expect("the held text"), LiveReload::Waiting);
         assert!(waits(&mut session), "the wait of document 4");
         session.set_plugin_document(5);
         session.schedule_through(1.1, 1.1).expect("cover");
-        let prepared = session.prepare_reload(&more, false, 0.0, &stopped, || 1.1);
+        let prepared = session.prepare_reload(&more, Language::Strudel, 0.0, &stopped, || 1.1);
         assert!(!prepared.expect("prepare"), "the arm of document 5 waits");
         assert!(!waits(&mut session), "a wait of the arm of document 5");
-        let landed = session.reload_live(&more, false, &stopped, || 1.15);
+        let landed = session.reload_live(&more, Language::Strudel, &stopped, || 1.15);
         assert_eq!(
             landed.expect("landing"),
             LiveReload::Installed(generation + 5)
@@ -2104,19 +2140,19 @@ mod tests {
         let own = session.lanes.read(&other);
         session.set_plugin_document(1);
         session.schedule_through(1.2, 1.2).expect("cover");
-        let played = session.reload_live(kick, false, &stopped, || 1.25);
+        let played = session.reload_live(kick, Language::Strudel, &stopped, || 1.25);
         assert_eq!(played.expect("kick"), LiveReload::Installed(generation + 6));
         session
             .mark_audible_generation(generation + 6)
             .expect("heard");
         session.set_plugin_document(2);
         session.schedule_through(1.3, 1.3).expect("cover");
-        let reload = session.reload_live(&other, false, &stopped, past_the_cover(1.35));
+        let reload = session.reload_live(&other, Language::Strudel, &stopped, past_the_cover(1.35));
         assert_eq!(reload.expect("the held text"), LiveReload::Waiting);
         assert!(waits(&mut session), "the wait of document 2");
         session.set_plugin_document(3);
         session.schedule_through(1.4, 1.4).expect("cover");
-        let landed = session.reload_live(&other, false, &stopped, || 1.45);
+        let landed = session.reload_live(&other, Language::Strudel, &stopped, || 1.45);
         assert_eq!(
             landed.expect("landing"),
             LiveReload::Installed(generation + 7)
@@ -2141,14 +2177,15 @@ mod tests {
         );
         session.set_plugin_document(8);
         session.schedule_through(1.5, 1.5).expect("cover");
-        let reload = session.reload_live(&sections, false, &stopped, past_the_cover(1.55));
+        let reload =
+            session.reload_live(&sections, Language::Strudel, &stopped, past_the_cover(1.55));
         assert_eq!(reload.expect("the held text"), LiveReload::Waiting);
         assert!(waits(&mut session), "the wait of document 8");
         let hold = session.plugin_hold.as_mut().expect("the wait");
         hold.progress = hold.progress.checked_sub(PLUGIN_WAIT).expect("uptime");
         session.set_plugin_document(9);
         session.schedule_through(1.6, 1.6).expect("cover");
-        let prepared = session.prepare_reload(&sections, false, 16.0, &stopped, || 1.6);
+        let prepared = session.prepare_reload(&sections, Language::Strudel, 16.0, &stopped, || 1.6);
         assert!(prepared.expect("prepare"), "the arm of document 9 waits");
         assert!(!waits(&mut session), "a second wait");
         assert!(
@@ -2168,20 +2205,20 @@ mod tests {
         let tom = format!("{text}{}", part("tom", "a3"));
         session.set_plugin_document(10);
         session.schedule_through(1.7, 1.7).expect("cover");
-        let reload = session.reload_live(&tom, false, &stopped, past_the_cover(1.75));
+        let reload = session.reload_live(&tom, Language::Strudel, &stopped, past_the_cover(1.75));
         assert_eq!(reload.expect("the held text"), LiveReload::Waiting);
         assert!(waits(&mut session), "the wait of document 10");
         session.set_plugin_document(11);
-        let failed = session.reload_live(&tom, false, &stopped, || f64::NAN);
+        let failed = session.reload_live(&tom, Language::Strudel, &stopped, || f64::NAN);
         assert!(failed.is_err(), "a clock that fails");
         session.set_plugin_document(12);
         let typo = format!("{tom}\nthrow new Error(\"typo\")");
-        let failed = session.reload_live(&typo, false, &stopped, || 1.8);
+        let failed = session.reload_live(&typo, Language::Strudel, &stopped, || 1.8);
         assert!(failed.is_err(), "the text that throws");
         ready(&mut session);
         session.set_plugin_document(10);
         session.schedule_through(1.9, 1.9).expect("cover");
-        let landed = session.reload_live(&tom, false, &stopped, || 1.95);
+        let landed = session.reload_live(&tom, Language::Strudel, &stopped, || 1.95);
         assert_eq!(
             landed.expect("landing"),
             LiveReload::Installed(generation + 8)
@@ -2265,10 +2302,10 @@ mod tests {
         // smaller lead keeps it.
         let stopped = AtomicBool::new(false);
         let floor = LIVE_REPLACEMENT_MIN_HEADROOM.as_secs_f64();
-        let edit = |session: &mut Session, text: &str, mini: bool| {
+        let edit = |session: &mut Session, text: &str, language: Language| {
             session.schedule_through(0.0, 0.0).expect("cover");
             let started = Instant::now();
-            let edit = session.reload_live(text, mini, &stopped, || 0.0);
+            let edit = session.reload_live(text, language, &stopped, || 0.0);
             let took = started.elapsed();
             assert!(
                 matches!(edit, Ok(LiveReload::Installed(_))),
@@ -2277,7 +2314,7 @@ mod tests {
             session.take_requery_takeover_time().expect("takeover")
         };
         let both = format!("{}\n{}", lane("c3", 1), lane("e3", 2));
-        let takeover = edit(&mut session, &both, false);
+        let takeover = edit(&mut session, &both, Language::Strudel);
         assert!(takeover >= floor + 0.02 - 1e-9, "{takeover}");
         assert!(near(session.plugin_lead(), 0.02));
         assert!(cover(&session, 0.02));
@@ -2297,7 +2334,7 @@ mod tests {
         assert!(near(kept, room - 0.03), "the lead of the kept copies");
         // A mini edit has no plan: it takes over with the lead in play, and
         // its commit ends the lead.
-        let takeover = edit(&mut session, "sine", true);
+        let takeover = edit(&mut session, "sine", Language::Mini);
         assert!(takeover >= floor + 0.02 - 1e-9, "{takeover}");
         assert_eq!(session.plugin_lead(), 0.0);
         assert!(cover(&session, 0.0));
@@ -2314,7 +2351,7 @@ mod tests {
         let first = 480.0 / 44_100.0;
         let late = r#"$: note("c3").s("sine").vst("rustel fixture", { preset: "late" })"#;
         session.schedule_through(0.0, 0.0).expect("cover");
-        let landed = session.reload_live(late, false, &stopped, || 0.0);
+        let landed = session.reload_live(late, Language::Strudel, &stopped, || 0.0);
         host.wait_idle();
         // SAFETY: as above.
         unsafe { std::env::remove_var(rustel_vst3_fixture::SLOW_ACTIVATE_ENV) };
@@ -2325,7 +2362,7 @@ mod tests {
             Ok(LiveReload::Waiting) => {
                 let hold = session.plugin_hold.as_mut().expect("the wait");
                 hold.looked = hold.looked.checked_sub(PLUGIN_LOOK_EVERY).expect("uptime");
-                edit(&mut session, late, false)
+                edit(&mut session, late, Language::Strudel)
             }
             other => panic!("{late}: {other:?}"),
         };
@@ -2337,7 +2374,7 @@ mod tests {
         // reads 2 cycles, and a look at the cycles ahead finds the note.
         let dry = r#"$: s("sine").gain(0)"#;
         let ahead = format!("{dry}\n{}.mask(\"<0!6 1>\")", lane("c3", 1));
-        let edit = session.reload_live(&ahead, false, &stopped, || 0.0);
+        let edit = session.reload_live(&ahead, Language::Strudel, &stopped, || 0.0);
         assert!(matches!(edit, Ok(LiveReload::Installed(_))));
         assert_eq!(session.plugin_lead(), 0.0);
         assert!(cover(&session, 0.0));
@@ -2354,13 +2391,15 @@ mod tests {
         // no work. So no other thread reads the variable now.
         unsafe { std::env::set_var(rustel_vst3_fixture::SLOW_ACTIVATE_ENV, "400") };
         let held = format!("{ahead}\n{}", lane("g3", 2));
-        let edit = session.reload_live(&held, false, &stopped, past_the_cover(0.0));
+        let edit = session.reload_live(&held, Language::Strudel, &stopped, past_the_cover(0.0));
         assert_eq!(edit.expect("a held edit"), LiveReload::Waiting);
         assert_eq!(session.plugin_lead(), 0.0);
         assert!(cover(&session, 0.02), "the held text");
         assert!(near(session.takeover_headroom(), 0.02));
         // A commit with no seam takes no lead of the held text.
-        session.reload_at(&ahead, false, 0.0).expect("a reload");
+        session
+            .reload_at(&ahead, Language::Strudel, 0.0)
+            .expect("a reload");
         assert_eq!(session.plugin_lead(), 0.0);
         session.cancel_plugin_hold();
         host.wait_idle();
@@ -2371,7 +2410,7 @@ mod tests {
         assert_eq!(session.takeover_headroom(), 0.0);
         session.set_plugin_wait(false);
         let launch = format!("{dry}\n{}", lane("e3", 2));
-        let prepared = session.prepare_reload(&launch, false, 0.0, &stopped, || 0.0);
+        let prepared = session.prepare_reload(&launch, Language::Strudel, 0.0, &stopped, || 0.0);
         assert!(!prepared.expect("prepare"));
         assert!(near(session.takeover_headroom(), 0.02));
         session.cancel_plugin_hold();
@@ -2389,7 +2428,7 @@ mod tests {
         session.plugin_rate.store(32_000, relaxed);
         let arm = r#".vst("rustel fixture", { preset: "arm" })"#;
         let launch = format!("{dry}\n$: note(\"a3\").s(\"sine\"){}", arm.repeat(2));
-        let prepared = session.prepare_reload(&launch, false, 0.0, &stopped, || 0.0);
+        let prepared = session.prepare_reload(&launch, Language::Strudel, 0.0, &stopped, || 0.0);
         assert!(!prepared.expect("prepare"));
         assert_eq!(session.takeover_headroom(), 0.0, "no copy at the rate");
         host.wait_idle();
@@ -2397,7 +2436,7 @@ mod tests {
         session.cancel_plugin_hold();
         session.set_plugin_wait(true);
         session.plugin_rate.store(24_000, relaxed);
-        let prepared = session.prepare_reload(&launch, false, 0.0, &stopped, || 0.0);
+        let prepared = session.prepare_reload(&launch, Language::Strudel, 0.0, &stopped, || 0.0);
         assert!(prepared.expect("prepare"), "the launch waits");
         assert_eq!(session.takeover_headroom(), 0.0);
         host.wait_idle();
@@ -2416,7 +2455,9 @@ mod tests {
         session.plugin_rate.store(8_000, relaxed);
         let stage = r#".vst("rustel fixture", { preset: "long" })"#;
         let longest = format!("$: note(\"c3\").s(\"sine\"){}", stage.repeat(2));
-        session.reload_at(&longest, false, 0.0).expect("a reload");
+        session
+            .reload_at(&longest, Language::Strudel, 0.0)
+            .expect("a reload");
         let started = Instant::now();
         while session.plugins_pending(0.0, 1.0, ceiling) > 0 || session.plugin_lead() == 0.0 {
             assert!(started.elapsed() < Duration::from_secs(20), "no copy");
@@ -2432,7 +2473,9 @@ mod tests {
         // reads its new latency: 2048 frames, 43 ms at 48 kHz.
         session.plugin_rate.store(48_000, relaxed);
         let delay = lane("c3", 1);
-        session.reload_at(&delay, false, 0.0).expect("a reload");
+        session
+            .reload_at(&delay, Language::Strudel, 0.0)
+            .expect("a reload");
         session.end_plugin_leads();
         let started = Instant::now();
         while session.plugins_pending(0.0, 1.0, ceiling) > 0 || session.plugin_lead() == 0.0 {
@@ -2498,7 +2541,9 @@ mod tests {
         for preset in ["launch", "edit"] {
             let stage = format!(".vst(\"rustel fixture\", {{ preset: \"{preset}\" }})");
             let score = format!("$: note(\"c3\").s(\"sine\"){stage}");
-            session.reload_at(&score, false, 0.0).expect("a reload");
+            session
+                .reload_at(&score, Language::Strudel, 0.0)
+                .expect("a reload");
             let started = Instant::now();
             while session.plugins_pending(0.0, 1.0, ceiling) > 0 {
                 assert!(started.elapsed() < Duration::from_secs(20), "no copy");
@@ -2521,11 +2566,12 @@ mod tests {
             unsafe { std::env::set_var(rustel_vst3_fixture::SLOW_ACTIVATE_ENV, "400") };
             let text = format!("{score}\n{dry}");
             if preset == "launch" {
-                let prepared = session.prepare_reload(&text, false, 0.0, &stopped, || 0.0);
+                let prepared =
+                    session.prepare_reload(&text, Language::Strudel, 0.0, &stopped, || 0.0);
                 assert!(!prepared.expect("prepare"), "the prepare waits");
                 session.cancel_plugin_hold();
             } else {
-                let edit = session.reload_live(&text, false, &stopped, || 0.0);
+                let edit = session.reload_live(&text, Language::Strudel, &stopped, || 0.0);
                 assert!(matches!(edit, Ok(LiveReload::Installed(_))), "{edit:?}");
             }
             host.wait_idle();

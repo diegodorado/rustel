@@ -1,10 +1,10 @@
 //! The scene strip: the row of scene chips above the score. This file covers
 //! choosing a scene for the focused pane, stepping to the previous or next
 //! scene, launching a scene into the playing pane, creating, duplicating,
-//! renaming and closing scenes, the per-scene rewind-on-play flag, the keys the
-//! strip takes while a rename is being typed or a pad is being learned,
-//! working out which chip is under the mouse, and what every path onto a
-//! scene ends with.
+//! renaming and closing scenes, the per-scene rewind-on-play flag and
+//! language, the keys the strip takes while a rename is being typed or a pad
+//! is being learned, working out which chip is under the mouse, and what
+//! every path onto a scene ends with.
 
 use super::*;
 
@@ -215,7 +215,9 @@ impl App {
         let created = if duplicate {
             self.scenes.duplicate_current(&source)
         } else {
-            self.scenes.create(&source)
+            // A new scene is written in the language of the one it follows.
+            let language = self.scenes.current().language();
+            self.scenes.create(&source, language)
         };
         match created {
             Ok(id) => {
@@ -311,15 +313,15 @@ impl App {
     /// no in-flight write can land beside it under the old name: a busy save
     /// worker leaves the name to the next update. A score with no `@title`,
     /// or one that already names its file, is left alone without a word.
-    pub(super) fn sync_name_from_title(&mut self) {
-        if !self.ui_settings.sync_name_from_title {
+    pub(super) fn sync_name_from_metadata(&mut self) {
+        if !self.ui_settings.sync_name_from_metadata {
             return;
         }
         let scene = self.scenes.current();
         if !scene.is_score() {
             return;
         }
-        let meta = crate::metadata::ScoreMeta::parse(&scene.editor.source());
+        let meta = crate::metadata::ScoreMeta::parse(&scene.editor.source(), scene.language());
         let (before, title) = (
             scene.name().to_owned(),
             meta.first("title").map(str::to_owned),
@@ -347,6 +349,95 @@ impl App {
             ),
         }
         self.dirty_frame = true;
+    }
+
+    /// With sync with score metadata on, bring a scene's `@lang` field in
+    /// line with the language the menu gave it, as one edit: see
+    /// [`crate::metadata::lang_field_edit`]. The caret keeps its place in the
+    /// text.
+    fn match_lang_field(&mut self, scene: SceneId, language: Language) {
+        if !self.ui_settings.sync_name_from_metadata {
+            return;
+        }
+        let Some(entry) = self.scenes.get(scene) else {
+            return;
+        };
+        let source = entry.editor.source();
+        let Some((range, text)) = crate::metadata::lang_field_edit(&source, language) else {
+            return;
+        };
+        let caret = entry.editor.primary_selection().head.0;
+        let caret = if caret >= range.end {
+            caret + text.len() - range.len()
+        } else {
+            caret.min(range.start)
+        };
+        if self.replace_range_in_scene(scene, range, &text).is_some()
+            && let Some(entry) = self.scenes.get_mut(scene)
+        {
+            let _ = entry.editor.set_selection(crate::editor::Selection::caret(
+                crate::editor::ByteOffset(caret),
+            ));
+        }
+    }
+
+    /// The language a score's `@lang` field names for `source`, when the
+    /// setting asks for it and the scene is written in another one. Mini is
+    /// never named this way: a mini-notation text has no comment to hold the
+    /// field.
+    pub(super) fn declared_language(&self, id: SceneId, source: &str) -> Option<Language> {
+        if !self.ui_settings.sync_name_from_metadata || self.scenes.current().id != id {
+            return None;
+        }
+        let scene = self.scenes.current();
+        if !scene.is_score() {
+            return None;
+        }
+        let language = crate::metadata::declared_language(source)?;
+        (language != Language::Mini && language != scene.language()).then_some(language)
+    }
+
+    /// Give the current scene's file `language`. A save in flight lands
+    /// first, so none writes the old name again. What sounds of the scene
+    /// was read in its old language, so its next update reads the text again.
+    fn write_current_in(&mut self, language: Language) -> Result<(), SceneError> {
+        let scene = self.scenes.current();
+        let (id, changes) = (scene.id, scene.language() != language);
+        if changes {
+            self.wait_for_saves();
+        }
+        self.scenes.set_current_language(language)?;
+        if changes && self.audible_scene == Some(id) {
+            self.installed_revision = None;
+        }
+        Ok(())
+    }
+
+    /// Write the current score in the language its `@lang` field names: its
+    /// file takes that extension. False when the file cannot take it, which
+    /// is ribboned like a refused `@title`.
+    pub(super) fn write_current_in_declared(&mut self, language: Language) -> bool {
+        let name = self.scenes.current().name().to_owned();
+        let written = match self.write_current_in(language) {
+            Ok(()) => {
+                self.refresh_set_panel(None);
+                self.persist_manifest();
+                self.status = format!("{name:?} is written in {} - its @lang", language.label());
+                true
+            }
+            Err(error) => {
+                self.set_error(
+                    ErrorOwner::Interface,
+                    format!(
+                        "could not write {name:?} in {} - its @lang: {error}",
+                        language.label()
+                    ),
+                );
+                false
+            }
+        };
+        self.dirty_frame = true;
+        written
     }
 
     pub(super) fn close_scene(&mut self) {
@@ -379,7 +470,8 @@ impl App {
         if self.scenes.score_count() == 1 {
             // Keep a score available while closing the old one normally.
             let current = self.scenes.current_index();
-            if let Err(error) = self.scenes.create("") {
+            let language = self.scenes.current().language();
+            if let Err(error) = self.scenes.create("", language) {
                 self.set_error(ErrorOwner::Interface, error.to_string());
                 self.dirty_frame = true;
                 return;
@@ -438,6 +530,33 @@ impl App {
         } else {
             format!("{name:?} joins the cycle already running")
         };
+        self.dirty_frame = true;
+    }
+
+    /// Write the scene on screen in `language`: its file takes that
+    /// language's extension, so the file stays the one place that says it.
+    pub(super) fn set_scene_language(&mut self, language: Language) {
+        let scene = self.scenes.current();
+        let (scene_id, name, dirty) = (scene.id, scene.name(), scene.dirty);
+        let source = Arc::<str>::from(scene.editor.source());
+        match self.write_current_in(language) {
+            Ok(()) => {
+                // The text the editor holds goes to the renamed file.
+                if dirty {
+                    self.write_scene(scene_id, source);
+                }
+                self.refresh_set_panel(None);
+                self.persist_manifest();
+                self.match_lang_field(scene_id, language);
+                self.lint_pending = true;
+                self.auto_evaluate_due = true;
+                self.status = format!("{name:?} is written in {}", language.label());
+            }
+            Err(error) => self.set_error(
+                ErrorOwner::Interface,
+                format!("could not write {name:?} in {}: {error}", language.label()),
+            ),
+        }
         self.dirty_frame = true;
     }
 
@@ -520,6 +639,21 @@ mod tests {
 
         use crate::app::*;
 
+        /// A new scene is written in the current scene's language: the
+        /// default language in Settings only starts a new set.
+        #[test]
+        fn a_new_scene_takes_the_language_of_the_current_one() {
+            let directory = tempfile::tempdir().expect("temp dir");
+            let mut app = crate::app::tests::support::app_over(directory.path());
+            app.ui_settings.default_language = Language::Tidal;
+            app.set_scene_language(Language::Mondo);
+            app.new_scene(false);
+            assert_eq!(app.scenes.current().language(), Language::Mondo);
+            app.set_scene_language(Language::Strudel);
+            app.new_scene(false);
+            assert_eq!(app.scenes.current().language(), Language::Strudel);
+        }
+
         /// A rename moves the scene file and saves its new path in the manifest.
         #[test]
         fn renaming_a_new_scene_keeps_its_file_and_manifest_in_step() {
@@ -577,7 +711,7 @@ mod tests {
         fn an_update_renames_the_score_to_its_title_when_the_setting_is_on() {
             let directory = tempfile::tempdir().expect("temp dir");
             let mut app = crate::app::tests::support::app_over(directory.path());
-            app.ui_settings.sync_name_from_title = true;
+            app.ui_settings.sync_name_from_metadata = true;
             app.new_scene(false);
             let old_path = directory.path().join("scene 1.strudel");
             let titled = directory.path().join("night drive.strudel");
@@ -636,13 +770,96 @@ mod tests {
             );
         }
 
+        /// With the setting on, an update writes the score in the language
+        /// its `@lang` field names, once the text is clean in it: the file
+        /// takes the extension and the update is read in that language. A
+        /// text that is not, `@lang mini` and the setting off rename nothing.
+        #[test]
+        fn an_update_writes_the_score_in_its_lang() {
+            let directory = tempfile::tempdir().expect("temp dir");
+            let mut app = crate::app::tests::support::app_over(directory.path());
+            app.ui_settings.sync_name_from_metadata = true;
+            app.new_scene(false);
+            let strudel = directory.path().join("scene 1.strudel");
+            let mondo = directory.path().join("scene 1.mondo");
+            let update = |app: &mut App, text: &str| {
+                app.dispatch_editor(Command::SelectAll).expect("select all");
+                app.dispatch_editor(Command::InsertText(text.into()))
+                    .expect("edit");
+                app.dispatch_editor(Command::Evaluate).expect("update");
+                app.wait_for_saves();
+            };
+
+            // A mini-notation text cannot hold the field, so it names nothing.
+            update(&mut app, "// @lang mini\n$: s(\"bd\")\n");
+            assert_eq!(app.scenes.current().language(), Language::Strudel);
+            assert!(strudel.exists());
+
+            // Not clean as Mondo: refused, and the name stays.
+            update(&mut app, "// @lang mondo\ns [bd\n");
+            assert_eq!(app.scenes.current().language(), Language::Strudel);
+            assert!(strudel.exists() && !mondo.exists());
+
+            update(&mut app, "// @lang mondo\ns [bd sd]\n");
+            assert_eq!(app.scenes.current().language(), Language::Mondo);
+            assert!(!strudel.exists(), "the old name was left behind");
+            assert_eq!(
+                std::fs::read_to_string(&mondo).unwrap(),
+                "// @lang mondo\ns [bd sd]\n",
+                "the save landed on the renamed file"
+            );
+
+            update(&mut app, "// @lang strudel\n$: s(\"bd\")\n");
+            assert_eq!(app.scenes.current().language(), Language::Strudel);
+            assert!(strudel.exists() && !mondo.exists());
+
+            update(&mut app, "-- @lang tidal\nd1 $ s \"bd\"\n");
+            assert_eq!(app.scenes.current().language(), Language::Tidal);
+            update(&mut app, "// @lang strudel\n$: s(\"bd\")\n");
+            assert_eq!(app.scenes.current().language(), Language::Strudel);
+
+            app.ui_settings.sync_name_from_metadata = false;
+            update(&mut app, "// @lang mondo\ns [bd sd]\n");
+            assert_eq!(app.scenes.current().language(), Language::Strudel);
+        }
+
+        /// With the setting on, a Scene menu language rewrites the score's
+        /// `@lang` field, in Tidal's comment marker for Tidal, and Mini, with
+        /// no comment to hold it, drops its line, as one undoable edit. With
+        /// it off, the field stays.
+        #[test]
+        fn the_scene_menu_rewrites_the_lang_field() {
+            let directory = tempfile::tempdir().expect("temp dir");
+            let mut app = crate::app::tests::support::app_over(directory.path());
+            app.new_scene(false);
+            app.dispatch_editor(Command::InsertText("// @lang strudel\ns [bd sd]\n".into()))
+                .expect("edit");
+
+            app.set_scene_language(Language::Mondo);
+            assert_eq!(app.editor().source(), "// @lang mondo\ns [bd sd]\n");
+
+            app.set_scene_language(Language::Mini);
+            assert_eq!(app.editor().source(), "s [bd sd]\n");
+            app.dispatch_editor(Command::Undo).expect("undo");
+            assert_eq!(app.editor().source(), "// @lang mondo\ns [bd sd]\n");
+
+            app.set_scene_language(Language::Tidal);
+            assert_eq!(app.editor().source(), "-- @lang tidal\ns [bd sd]\n");
+            app.set_scene_language(Language::Strudel);
+            assert_eq!(app.editor().source(), "// @lang strudel\ns [bd sd]\n");
+
+            app.ui_settings.sync_name_from_metadata = false;
+            app.set_scene_language(Language::Mondo);
+            assert_eq!(app.editor().source(), "// @lang strudel\ns [bd sd]\n");
+        }
+
         /// The setting can be turned off: with it off, a title names no
         /// file.
         #[test]
         fn a_title_names_no_file_when_the_setting_is_off() {
             let directory = tempfile::tempdir().expect("temp dir");
             let mut app = crate::app::tests::support::app_over(directory.path());
-            app.ui_settings.sync_name_from_title = false;
+            app.ui_settings.sync_name_from_metadata = false;
             app.new_scene(false);
             app.dispatch_editor(Command::InsertText(
                 "/*\n@title night drive\n*/\n$: s(\"bd\")\n".into(),

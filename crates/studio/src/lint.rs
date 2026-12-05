@@ -7,6 +7,7 @@
 //! comes back tagged with the revision it was checked at, so the underline
 //! follows the text through later edits like any other mark.
 
+use rustel_transpiler::Language;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
@@ -22,8 +23,8 @@ pub struct LintRequest {
     pub scene: SceneId,
     pub revision: Revision,
     pub source: Arc<str>,
-    /// The whole buffer is mini-notation (`--mini`).
-    pub mini: bool,
+    /// The language of the text, from its scene's file.
+    pub language: Language,
     /// The engine's sample library, for sound and bank names.
     pub library: Option<Arc<SampleLibrary>>,
     /// What ran before this text, and whether this is setup or a score.
@@ -121,7 +122,7 @@ fn run(slot: &Slot, sender: Sender<LintResult>) {
         };
         let diagnostics = lint_with(
             &request.source,
-            request.mini,
+            request.language,
             request.library.as_deref(),
             &request.context,
         );
@@ -150,7 +151,7 @@ mod tests {
             scene: SceneId(1),
             revision: Revision(3),
             source: Arc::from("$: s(\"bd\").lpf("),
-            mini: false,
+            language: Language::Strudel,
             library: None,
             context: Arc::default(),
         });
@@ -158,7 +159,7 @@ mod tests {
             scene: SceneId(1),
             revision: Revision(4),
             source: Arc::from("$: s(\"bd\")"),
-            mini: false,
+            language: Language::Strudel,
             library: None,
             context: Arc::new(LintContext {
                 input_channels: Some(2),

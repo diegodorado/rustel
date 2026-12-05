@@ -21,6 +21,7 @@ use ratatui::{
     layout::Rect,
     style::{Modifier, Style},
 };
+use rustel_transpiler::Language;
 use unicode_width::UnicodeWidthStr;
 
 use super::theme::Theme;
@@ -99,6 +100,8 @@ pub enum MenuAction {
     RewindUpdate,
     /// Flip whether this scene rewinds when it is played.
     SceneRewind,
+    /// Write this scene in a language: its file takes that extension.
+    SceneLanguage(Language),
     Stop,
     Record,
     /// Record a sample from the audio input, or finish the one recording.
@@ -153,6 +156,16 @@ pub fn show_set_label() -> &'static str {
         "Show set in Explorer"
     } else {
         "Show set in file manager"
+    }
+}
+
+/// The mnemonic of a language's row in the Scene menu.
+fn language_mnemonic(language: Language) -> char {
+    match language {
+        Language::Strudel => 'u',
+        Language::Mondo => 'm',
+        Language::Tidal => 'a',
+        Language::Mini => 'i',
     }
 }
 
@@ -233,9 +246,14 @@ impl MenuItem {
     }
 
     pub fn separator() -> Self {
+        Self::heading("")
+    }
+
+    /// A separator that names the rows under it, drawn in its rule.
+    pub fn heading(label: &str) -> Self {
         Self {
             kind: MenuItemKind::Separator,
-            label: String::new(),
+            label: label.to_owned(),
             mnemonic_at: None,
             accel: String::new(),
             enabled: false,
@@ -1180,7 +1198,14 @@ pub fn render_dropdowns(
             };
             let y = rect.y + 1 + row as u16;
             if matches!(item.kind, MenuItemKind::Separator) {
-                let rule = format!("\u{251c}{}\u{2524}", "\u{2500}".repeat(usize::from(inner)));
+                let title = if item.label.is_empty() {
+                    String::new()
+                } else {
+                    format!("\u{2500} {} ", item.label)
+                };
+                let line =
+                    usize::from(inner).saturating_sub(UnicodeWidthStr::width(title.as_str()));
+                let rule = format!("\u{251c}{title}{}\u{2524}", "\u{2500}".repeat(line));
                 buffer.set_stringn(
                     rect.x,
                     y,
@@ -1301,6 +1326,8 @@ pub struct MenuContext<'a> {
     pub can_smart_action: bool,
     /// The scene on screen is played from its own cycle zero.
     pub scene_rewinds: bool,
+    /// The language the scene on screen is written in.
+    pub scene_language: Language,
     pub can_add_scene: bool,
     pub on_prebake: bool,
     pub can_step_scene: bool,
@@ -1569,7 +1596,22 @@ pub fn menus(cx: &MenuContext) -> Vec<Menu> {
                 hint(BindAction::SceneRewind),
             )
             .enabled(!cx.on_prebake),
-        ],
+            MenuItem::heading("Language"),
+        ]
+        .into_iter()
+        .chain(Language::ALL.map(|language| {
+            MenuItem::new(
+                MenuItemKind::Toggle {
+                    id: MenuAction::SceneLanguage(language),
+                    on: cx.scene_language == language,
+                },
+                language.label(),
+                language_mnemonic(language),
+                "",
+            )
+            .enabled(!cx.on_prebake)
+        }))
+        .collect(),
     );
     let edit = Menu::new(
         "Edit",
@@ -2003,6 +2045,7 @@ mod tests {
             has_selection: true,
             can_smart_action: true,
             scene_rewinds: false,
+            scene_language: Language::Strudel,
             can_add_scene: true,
             on_prebake: false,
             can_step_scene: true,
@@ -2649,6 +2692,38 @@ mod tests {
             probe.click(&menus, bar, screen, rect.x, rect.y);
             assert_eq!(probe.open_title(), index);
         }
+    }
+
+    /// The Scene menu names its language rows under a titled rule, and
+    /// ticks the scene's language.
+    #[test]
+    fn the_scene_menu_lists_its_languages_under_a_heading() {
+        let built = menus(&MenuContext {
+            scene_language: Language::Tidal,
+            ..context()
+        });
+        let screen = Rect::new(0, 0, 60, 40);
+        let bar = Rect::new(0, 0, 60, 1);
+        let index = built.iter().position(|menu| menu.title == "Scene").unwrap();
+        let state = MenuState::dropped_on(&built, index);
+        let mut buffer = Buffer::empty(screen);
+        render_dropdowns(&mut buffer, screen, bar, &built, &state, &Theme::default());
+        let rows: Vec<String> = (0..screen.height)
+            .map(|y| {
+                (0..screen.width)
+                    .map(|x| buffer.cell((x, y)).unwrap().symbol())
+                    .collect::<String>()
+            })
+            .collect();
+        let heading = rows
+            .iter()
+            .position(|row| row.contains("├─ Language ─"))
+            .unwrap_or_else(|| panic!("no Language rule in {rows:#?}"));
+        let languages: Vec<&str> = rows[heading + 1..heading + 5]
+            .iter()
+            .map(|row| row.trim_matches(|c| c == ' ' || c == '│').trim())
+            .collect();
+        assert_eq!(languages, ["Strudel", "Mondo", "✓Tidal", "Mini"]);
     }
 
     #[test]

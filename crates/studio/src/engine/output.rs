@@ -614,7 +614,9 @@ mod tests {
             if cancelled {
                 session.transport().stop();
             } else {
-                session.reload_at(r#"s("bd*8")"#, false, 2.0).expect("edit");
+                session
+                    .reload_at(r#"s("bd*8")"#, Language::Strudel, 2.0)
+                    .expect("edit");
             }
             let cycle = session.cycle_at_time(2.0);
             anchor_initial_start(

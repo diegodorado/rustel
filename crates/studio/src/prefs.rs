@@ -6,6 +6,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+use rustel_transpiler::Language;
 use serde::{Deserialize, Serialize};
 
 use super::bounded_file::{self, MAX_DOCUMENT_BYTES};
@@ -81,10 +82,14 @@ pub struct StudioPrefs {
     /// or `sync-eval`. Absent is off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub external_changes: Option<String>,
-    /// Whether an update renames the score's file to its `@title` field.
-    /// Absent is off.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sync_name_from_title: Option<bool>,
+    /// Whether an update renames the score's file from its `@title` and
+    /// `@lang` fields. Absent is on. Read under its old name too.
+    #[serde(
+        default,
+        alias = "sync_name_from_title",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub sync_name_from_metadata: Option<bool>,
     /// `wait` or `async`. `strudel-like` still reads as async.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub load_mode: Option<String>,
@@ -237,6 +242,10 @@ pub struct StudioPrefs {
     /// `on-update` or `off`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub syntax_check_mode: Option<String>,
+    /// The language of a new scene, by its file extension: `strudel`,
+    /// `mini`, `mondo` or `tidal`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_language: Option<String>,
     /// Score formatting rules editable in `studio.json` (and basic behavior
     /// switches in Settings > General > Formatting).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1020,9 +1029,9 @@ impl StudioPrefs {
                 .as_deref()
                 .map(super::settings::ExternalChanges::parse)
                 .unwrap_or(defaults.external_changes),
-            sync_name_from_title: self
-                .sync_name_from_title
-                .unwrap_or(defaults.sync_name_from_title),
+            sync_name_from_metadata: self
+                .sync_name_from_metadata
+                .unwrap_or(defaults.sync_name_from_metadata),
             load_mode: self
                 .load_mode
                 .as_deref()
@@ -1128,6 +1137,11 @@ impl StudioPrefs {
                 .as_deref()
                 .map(super::settings::SyntaxCheck::parse)
                 .unwrap_or(defaults.syntax_check),
+            default_language: self
+                .default_language
+                .as_deref()
+                .and_then(|extension| extension.parse::<Language>().ok())
+                .unwrap_or(defaults.default_language),
             format: self
                 .format
                 .as_ref()
@@ -1238,7 +1252,7 @@ impl StudioPrefs {
         self.auto_evaluate = Some(settings.auto_evaluate);
         self.typing_pause = Some(settings.typing_pause.key().to_owned());
         self.external_changes = Some(settings.external_changes.key().to_owned());
-        self.sync_name_from_title = Some(settings.sync_name_from_title);
+        self.sync_name_from_metadata = Some(settings.sync_name_from_metadata);
         self.load_mode = Some(settings.load_mode.key().to_owned());
         self.animation = Some(settings.animation);
         self.highlights = Some(settings.highlights);
@@ -1300,6 +1314,7 @@ impl StudioPrefs {
         self.brackets = Some(settings.brackets);
         self.caret_shape = Some(settings.caret_shape.key().to_owned());
         self.syntax_check_mode = Some(settings.syntax_check.key().to_owned());
+        self.default_language = Some(settings.default_language.extension().to_owned());
         if self.format.is_some() || settings.format != super::settings::FormatSettings::default() {
             self.format = Some(FormatPrefs::from_settings(settings.format));
         }
@@ -2270,21 +2285,42 @@ mod tests {
     }
 
     #[test]
-    fn sync_name_from_title_defaults_on_and_remembers_off() {
-        for json in ["{}", r#"{"sync_name_from_title":null}"#] {
+    fn default_language_is_remembered_by_its_extension() {
+        for json in ["{}", r#"{"default_language":"js"}"#] {
             let prefs: StudioPrefs = serde_json::from_str(json).unwrap();
-            assert!(prefs.ui_settings().sync_name_from_title);
+            assert_eq!(prefs.ui_settings().default_language, Language::Strudel);
         }
         let settings = super::super::settings::UiSettings {
-            sync_name_from_title: false,
+            default_language: Language::Mondo,
             ..Default::default()
         };
         let mut prefs = StudioPrefs::default();
         prefs.set_ui_settings(&settings);
         let encoded = serde_json::to_value(&prefs).unwrap();
-        assert_eq!(encoded["sync_name_from_title"], false);
+        assert_eq!(encoded["default_language"], "mondo");
         let restored: StudioPrefs = serde_json::from_value(encoded).unwrap();
-        assert!(!restored.ui_settings().sync_name_from_title);
+        assert_eq!(restored.ui_settings().default_language, Language::Mondo);
+    }
+
+    #[test]
+    fn sync_name_from_metadata_defaults_on_and_remembers_off() {
+        for json in ["{}", r#"{"sync_name_from_metadata":null}"#] {
+            let prefs: StudioPrefs = serde_json::from_str(json).unwrap();
+            assert!(prefs.ui_settings().sync_name_from_metadata);
+        }
+        // A file saved under the old name keeps its choice.
+        let prefs: StudioPrefs = serde_json::from_str(r#"{"sync_name_from_title":false}"#).unwrap();
+        assert!(!prefs.ui_settings().sync_name_from_metadata);
+        let settings = super::super::settings::UiSettings {
+            sync_name_from_metadata: false,
+            ..Default::default()
+        };
+        let mut prefs = StudioPrefs::default();
+        prefs.set_ui_settings(&settings);
+        let encoded = serde_json::to_value(&prefs).unwrap();
+        assert_eq!(encoded["sync_name_from_metadata"], false);
+        let restored: StudioPrefs = serde_json::from_value(encoded).unwrap();
+        assert!(!restored.ui_settings().sync_name_from_metadata);
     }
 
     #[test]

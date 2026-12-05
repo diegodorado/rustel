@@ -1,11 +1,16 @@
 use super::*;
+use rustel_transpiler::Language;
 
 impl StudioEngine {
     /// Evaluate the editor buffer. If playback is stopped this also opens a
     /// fresh device and starts at cycle zero; otherwise it stages a continuous
     /// replacement and lets the producer publish the cutover transactionally.
-    pub fn evaluate(&mut self, source: &str, mini: bool) -> Result<StudioInstall, RuntimeError> {
-        self.evaluate_guarded(source, mini, || false)
+    pub fn evaluate(
+        &mut self,
+        source: &str,
+        language: Language,
+    ) -> Result<StudioInstall, RuntimeError> {
+        self.evaluate_guarded(source, language, || false)
     }
 
     /// Evaluate only while `cancelled` remains false. On a stopped engine the
@@ -15,7 +20,7 @@ impl StudioEngine {
     pub fn evaluate_guarded(
         &mut self,
         source: &str,
-        mini: bool,
+        language: Language,
         cancelled: impl Fn() -> bool,
     ) -> Result<StudioInstall, RuntimeError> {
         // A rewind sets its flag on the session before this call, and the
@@ -31,7 +36,7 @@ impl StudioEngine {
             self.match_replacement_headroom_to_producer();
         }
         let started = std::time::Instant::now();
-        let result = self.evaluate_guarded_inner(source, mini, cancelled);
+        let result = self.evaluate_guarded_inner(source, language, cancelled);
         // Only an evaluation that installed prices the next one. A start
         // times its own evaluation, without the open of its output: see
         // [`Self::start_on`].
@@ -100,7 +105,7 @@ impl StudioEngine {
     fn evaluate_guarded_inner(
         &mut self,
         source: &str,
-        mini: bool,
+        language: Language,
         cancelled: impl Fn() -> bool,
     ) -> Result<StudioInstall, RuntimeError> {
         // Evaluating while a tail is still ringing out means "play this
@@ -114,7 +119,7 @@ impl StudioEngine {
                 self.session.transport().stop();
                 return Err(RuntimeError::Cancelled);
             }
-            return self.evaluate_and_start_armed(source, mini);
+            return self.evaluate_and_start_armed(source, language);
         }
 
         if cancelled() {
@@ -125,14 +130,14 @@ impl StudioEngine {
         #[cfg(feature = "vst")]
         self.end_start_returning();
         if self.start_is_held() {
-            return self.replace_held_start(source, mini);
+            return self.replace_held_start(source, language);
         }
         // An edit played now supersedes a launch still waiting, and one
         // fired but not yet heard.
         self.supersede_launch();
-        match self.reload_live(source, mini)? {
+        match self.reload_live(source, language)? {
             Some(install) => Ok(install),
-            None => Ok(self.hold_for_plugins(source, mini)),
+            None => Ok(self.hold_for_plugins(source, language)),
         }
     }
 
@@ -198,7 +203,7 @@ impl StudioEngine {
     pub(super) fn reload_live(
         &mut self,
         source: &str,
-        mini: bool,
+        language: Language,
     ) -> Result<Option<StudioInstall>, RuntimeError> {
         let mark = self.next_install.take();
         self.ensure_input();
@@ -228,7 +233,7 @@ impl StudioEngine {
                 self.session.set_plugin_document(mark.document);
                 let reloaded =
                     self.session
-                        .reload_live(source, mini, transport.stopped_flag(), clock)?;
+                        .reload_live(source, language, transport.stopped_flag(), clock)?;
                 match reloaded {
                     rustel_runtime::LiveReload::Installed(generation) => generation,
                     rustel_runtime::LiveReload::Waiting => {
@@ -240,7 +245,7 @@ impl StudioEngine {
             #[cfg(not(feature = "vst"))]
             let generation_after = self.session.reload_with_clock_cancellable(
                 source,
-                mini,
+                language,
                 transport.stopped_flag(),
                 clock,
             )?;
@@ -258,7 +263,7 @@ impl StudioEngine {
         live.audition_owned = false;
         self.warm_source(source, LIVE_RELOAD_SAMPLE_WARM_BUDGET)?;
         self.note_install_for_played(generation_after, mark.preview, source);
-        self.follow_edit(source, mini);
+        self.follow_edit(source, language);
         // The room has been replaced by `source`, whatever the launch or edit
         // that asked for it: a fired rewind remembered for the grace no
         // longer speaks for what sounds.
@@ -293,11 +298,11 @@ impl StudioEngine {
     pub(super) fn prepare_live(
         &mut self,
         source: &str,
-        mini: bool,
+        language: Language,
         from_cycle: f64,
         document: u64,
     ) -> Option<bool> {
-        if !self.plays_plugins(source, mini) {
+        if !self.plays_plugins(source, language) {
             return Some(false);
         }
         // A new score that waits for its first window publishes it before
@@ -314,11 +319,13 @@ impl StudioEngine {
         self.session.set_plugin_document(document);
         let live = self.live.as_ref().expect("checked live playback");
         let transport = self.session.transport();
-        let _ =
-            self.session
-                .prepare_reload(source, mini, from_cycle, transport.stopped_flag(), || {
-                    live.device.clock_seconds()
-                });
+        let _ = self.session.prepare_reload(
+            source,
+            language,
+            from_cycle,
+            transport.stopped_flag(),
+            || live.device.clock_seconds(),
+        );
         Some(true)
     }
 
@@ -327,8 +334,8 @@ impl StudioEngine {
     /// where an evaluation ran a plugin call. A set with no plugin asks the
     /// plugin host nothing for its texts.
     #[cfg(feature = "vst")]
-    pub(super) fn plays_plugins(&self, source: &str, mini: bool) -> bool {
-        !mini
+    pub(super) fn plays_plugins(&self, source: &str, language: Language) -> bool {
+        language != Language::Mini
             && self.session.plugins_live()
             && (source.contains("vst") || self.session.ran_plugin_calls())
     }
@@ -349,14 +356,14 @@ impl StudioEngine {
         if pending.prepared {
             return;
         }
-        let (source, mini) = (pending.source.clone(), pending.mini);
+        let (source, language) = (pending.source.clone(), pending.language);
         let from_cycle = if pending.rewind {
             0.0
         } else {
             pending.boundary_cycle
         };
         let document = pending.mark.document;
-        let Some(ran) = self.prepare_live(&source, mini, from_cycle, document) else {
+        let Some(ran) = self.prepare_live(&source, language, from_cycle, document) else {
             return;
         };
         if let Some(pending) = self.pending_launch.as_mut() {
@@ -456,20 +463,20 @@ impl StudioEngine {
     pub fn evaluate_and_start(
         &mut self,
         source: &str,
-        mini: bool,
+        language: Language,
     ) -> Result<StudioInstall, RuntimeError> {
         if self.live.is_some() {
-            return self.evaluate(source, mini);
+            return self.evaluate(source, language);
         }
 
         self.session.transport().start();
-        self.evaluate_and_start_armed(source, mini)
+        self.evaluate_and_start_armed(source, language)
     }
 
     fn evaluate_and_start_armed(
         &mut self,
         source: &str,
-        mini: bool,
+        language: Language,
     ) -> Result<StudioInstall, RuntimeError> {
         debug_assert!(self.live.is_none());
         self.sync_polyphony();
@@ -519,7 +526,7 @@ impl StudioEngine {
         while device.report().playback_latency_nanos == 0 && Instant::now() < lead_deadline {
             std::thread::sleep(Duration::from_millis(5));
         }
-        self.start_on(device, source, mini, was_piano_output)
+        self.start_on(device, source, language, was_piano_output)
     }
 
     /// Evaluate `source` onto a freshly opened `device` and make it the
@@ -529,7 +536,7 @@ impl StudioEngine {
         &mut self,
         device: LiveScalarDevice,
         source: &str,
-        mini: bool,
+        language: Language,
         was_piano_output: bool,
     ) -> Result<StudioInstall, RuntimeError> {
         let started = Instant::now();
@@ -551,7 +558,7 @@ impl StudioEngine {
         self.session.set_plugin_document(mark.document);
         let evaluation = self.session.reload_at_cancellable(
             source,
-            mini,
+            language,
             device.clock_seconds(),
             transport.stopped_flag(),
         );
@@ -570,7 +577,7 @@ impl StudioEngine {
 
         if let Err(error) = self
             .warm_source(source, STARTUP_SAMPLE_WARM_BUDGET)
-            .and_then(|_| self.follow_start(source, mini))
+            .and_then(|_| self.follow_start(source, language))
         {
             transport.stop();
             self.restore_failed_start_device(device, was_piano_output);
@@ -771,7 +778,9 @@ impl StudioEngine {
             preview: true,
             document: rustel_runtime::PREVIEW_DOCUMENT,
         };
-        let started = self.evaluate_and_start("silence", false).map(drop);
+        let started = self
+            .evaluate_and_start("silence", Language::Strudel)
+            .map(drop);
         self.next_install.document = document;
         started
     }
@@ -895,9 +904,11 @@ mod tests {
             const SLOW: &str = "const until = Date.now() + 600\nwhile (Date.now() < until) {}\n";
             let mut engine = playing_score();
             engine
-                .evaluate(&format!("{SLOW}throw new Error('no')"), false)
+                .evaluate(&format!("{SLOW}throw new Error('no')"), Language::Strudel)
                 .expect_err("the save throws");
-            engine.evaluate(CANDIDATE, false).expect("good score");
+            engine
+                .evaluate(CANDIDATE, Language::Strudel)
+                .expect("good score");
             let now = engine
                 .live
                 .as_ref()
@@ -916,13 +927,15 @@ mod tests {
 
             wait_for_audio(&mut engine);
             engine
-                .evaluate(&format!("{SLOW}{GOOD}"), false)
+                .evaluate(&format!("{SLOW}{GOOD}"), Language::Strudel)
                 .expect("slow good score");
             let slow = engine.session.config().horizon;
             assert!(slow > 1.0, "the slow save widens the horizon: {slow}");
             for source in [CANDIDATE, GOOD, CANDIDATE, GOOD] {
                 wait_for_audio(&mut engine);
-                engine.evaluate(source, false).expect("fast save");
+                engine
+                    .evaluate(source, Language::Strudel)
+                    .expect("fast save");
             }
             let after = engine.session.config().horizon;
             assert!(after < 0.8, "the horizon came back down to {after}");
@@ -939,7 +952,7 @@ mod tests {
                 let stream = engine.device_report().unwrap().stream_id;
                 engine.session.inject_panic_for_test(point);
                 let error = engine
-                    .evaluate(CANDIDATE, false)
+                    .evaluate(CANDIDATE, Language::Strudel)
                     .expect_err("refused score");
                 assert!(matches!(error, RuntimeError::Panic(_)), "{error}");
                 assert!(engine.is_playing(), "panic closed the output");
@@ -947,7 +960,9 @@ mod tests {
                 assert_eq!(engine.device_report().unwrap().stream_id, stream);
                 wait_for_audio(&mut engine);
                 assert_eq!(engine.active_source(), Some(GOOD));
-                engine.evaluate(CANDIDATE, false).expect("next edit works");
+                engine
+                    .evaluate(CANDIDATE, Language::Strudel)
+                    .expect("next edit works");
                 wait_for_audio(&mut engine);
                 assert_eq!(engine.active_source(), Some(CANDIDATE));
             }
@@ -1016,7 +1031,7 @@ mod tests {
                 .session
                 .inject_panic_for_test(SessionPanicPoint::Evaluation);
             engine
-                .evaluate(CANDIDATE, false)
+                .evaluate(CANDIDATE, Language::Strudel)
                 .expect_err("injected panic");
             let (_, port) = engine.session.midi_input_bus().intern("keyboard").unwrap();
             port.observe_note_on(rustel_core::midi_in::now_nanos(), 1, 60, 100);
@@ -1041,7 +1056,7 @@ mod tests {
                 .session
                 .inject_panic_for_test(SessionPanicPoint::Query);
             let error = engine
-                .follow_start(GOOD, false)
+                .follow_start(GOOD, Language::Strudel)
                 .expect_err("loading query panic");
             assert!(matches!(error, RuntimeError::Panic(_)));
             assert_eq!(engine.active_source(), Some(GOOD));
@@ -1062,7 +1077,7 @@ mod tests {
                 .session
                 .inject_panic_for_test(SessionPanicPoint::Query);
             let error = engine
-                .start_on(device, GOOD, false, false)
+                .start_on(device, GOOD, Language::Strudel, false)
                 .expect_err("start query panicked");
             assert!(matches!(error, RuntimeError::Panic(_)), "{error}");
             assert!(!engine.is_playing());
@@ -1155,7 +1170,10 @@ mod tests {
         let mut engine = silent_engine_for_output_selection();
         let mut logs = Vec::new();
         engine
-            .evaluate("$: note(\"c\").s(\"sine\").fast(4).log()", false)
+            .evaluate(
+                "$: note(\"c\").s(\"sine\").fast(4).log()",
+                Language::Strudel,
+            )
             .expect("logged score");
         // The notes sound on the device's own clock, so these lines arrive
         // as wall time passes rather than as turns are taken. A fixed
@@ -1207,12 +1225,14 @@ mod tests {
     fn a_syntax_error_does_not_count_as_engine_pressure_refusal() {
         let mut engine = silent_engine_for_output_selection();
         engine
-            .evaluate("note(\"c4\")", false)
+            .evaluate("note(\"c4\")", Language::Strudel)
             .expect("audible score");
         engine.tick_at(Duration::ZERO, accepted).expect("prefill");
         let _ = engine.snapshot();
 
-        let error = engine.evaluate("note(", false).expect_err("invalid syntax");
+        let error = engine
+            .evaluate("note(", Language::Strudel)
+            .expect_err("invalid syntax");
         assert_eq!(error.kind(), "evaluation");
 
         engine
@@ -1249,7 +1269,12 @@ mod tests {
         let before = session.generation();
         let transport = session.transport();
         let after = session
-            .reload_at_cancellable("note(\"e4\").fast(4)", false, 0.1, transport.stopped_flag())
+            .reload_at_cancellable(
+                "note(\"e4\").fast(4)",
+                Language::Strudel,
+                0.1,
+                transport.stopped_flag(),
+            )
             .expect("replacement");
         producer.arm_replacement(before, after);
 

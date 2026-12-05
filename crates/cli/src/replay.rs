@@ -233,6 +233,7 @@ pub(super) fn run_replay(
         let started = std::time::Instant::now();
         let report = session.render_session(
             &timeline,
+            Language::of_path(&target).unwrap_or_default(),
             REPLAY_EXPORT_TAIL_SECS,
             until,
             export,

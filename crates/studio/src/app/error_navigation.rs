@@ -28,7 +28,7 @@ impl App {
             scene: target.0,
             revision: target.1,
             source: Arc::from(scene.editor.source()),
-            mini: self.options.mini && scene.is_score(),
+            language: scene.language(),
             library: self.worker.library(),
             context,
         });
@@ -461,7 +461,7 @@ mod tests {
                 }
                 let diagnostics = lint_with(
                     &app.editor().source(),
-                    false,
+                    Language::Strudel,
                     None,
                     &app.lint_context_for(app.scenes.current()),
                 );

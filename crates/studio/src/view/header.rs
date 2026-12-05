@@ -1,4 +1,5 @@
 use super::*;
+use rustel_transpiler::Language;
 
 /// Where the header drew its warning badge this frame, packed x/y/width, so
 /// the pointer can ask without replicating the header's flowing layout.
@@ -324,14 +325,22 @@ impl Widget for Header<'_, '_> {
         };
         // A prebake tab has no score file, so the header says what it is
         // rather than naming a path that is not the music.
-        let short = match self.chrome.prebake {
-            Some(scope) => format!("{PREBAKE_GLYPH} {}{dirty}", scope.tab_name()),
+        let name = match self.chrome.prebake {
+            Some(scope) => format!("{PREBAKE_GLYPH} {}", scope.tab_name()),
             None if self.chrome.replay => format!(
-                "{REPLAY_GLYPH} {}{dirty}",
+                "{REPLAY_GLYPH} {}",
                 crate::scenes::replay_name(self.chrome.path)
             ),
-            None => format!("{}{dirty}", crate::scenes::score_name(self.chrome.path)),
+            None => crate::scenes::score_name(self.chrome.path),
         };
+        // A score says its language, dimmed after its name.
+        let tag = if self.chrome.prebake.is_none() && !self.chrome.replay {
+            let language = Language::of_path(self.chrome.path);
+            format!(" \u{b7} {}", language.unwrap_or_default().extension())
+        } else {
+            String::new()
+        };
+        let short = format!("{name}{tag}{dirty}");
         // A load that has lasted says what it waits for where the tempo
         // sits, as one more chip in the row.
         if let Some(label) = self
@@ -398,40 +407,53 @@ impl Widget for Header<'_, '_> {
         let room = room.checked_sub(warning_room).unwrap_or(room);
         // The set's name goes before the scene while there is room for
         // both; the scene wins when there is not.
+        // The tag gives way before the name does.
         let set = self.chrome.set_name;
-        let candidates = [
+        let with_set = |name: &str| {
             if set.is_empty() {
-                short.clone()
+                name.to_owned()
             } else {
-                format!("{set} \u{25b8} {short}")
-            },
-            short.clone(),
+                format!("{set} \u{25b8} {name}")
+            }
+        };
+        let width = |text: &str| UnicodeWidthStr::width(text);
+        let candidates = [
+            (with_set(&name), tag.as_str()),
+            (name.clone(), tag.as_str()),
+            (with_set(&name), ""),
+            (name.clone(), ""),
         ];
-        let mut file = candidates
+        let (mut file, tag) = candidates
             .iter()
-            .find(|candidate| UnicodeWidthStr::width(candidate.as_str()) <= room)
+            .find(|(file, tag)| width(file) + width(tag) + width(&dirty) <= room)
             .cloned()
-            .unwrap_or(short);
-        while UnicodeWidthStr::width(file.as_str()) > room && !file.is_empty() {
+            .unwrap_or((name, ""));
+        while width(&file) + width(&dirty) > room && !file.is_empty() {
             file.remove(0);
         }
-        let file_width = UnicodeWidthStr::width(file.as_str()) as u16;
+        let style = Style::default().fg(if self.chrome.dirty {
+            theme.warn
+        } else if self.chrome.prebake.is_some() {
+            theme.mini
+        } else if self.chrome.replay {
+            theme.replay_colour()
+        } else {
+            theme.muted
+        });
+        let file_width = (width(&file) + width(tag) + width(&dirty)) as u16;
         let file_x = area.right().saturating_sub(file_width + 1);
-        buffer.set_stringn(
-            file_x,
-            area.y,
-            &file,
-            usize::from(file_width),
-            Style::default().fg(if self.chrome.dirty {
-                theme.warn
-            } else if self.chrome.prebake.is_some() {
-                theme.mini
-            } else if self.chrome.replay {
-                theme.replay_colour()
-            } else {
-                theme.muted
-            }),
-        );
+        let mut x = file_x;
+        for (text, style) in [
+            (file.as_str(), style),
+            (
+                tag,
+                Style::default().fg(theme.muted).add_modifier(Modifier::DIM),
+            ),
+            (dirty.as_str(), style),
+        ] {
+            buffer.set_stringn(x, area.y, text, width(text), style);
+            x = x.saturating_add(width(text) as u16);
+        }
 
         // Detailed engine pressure has priority over process-wide counters: this is
         // the deadline information that says whether playback can keep up.

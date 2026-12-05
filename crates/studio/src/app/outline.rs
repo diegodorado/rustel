@@ -33,7 +33,15 @@ impl App {
         };
         let scene = self.scenes.current();
         let editor = &scene.editor;
-        panel.refresh(scene.id, editor.revision(), || editor.source());
+        // The outline reads JavaScript: a score in another language has none.
+        let strudel = scene.language() == Language::Strudel;
+        panel.refresh(scene.id, editor.revision(), || {
+            if strudel {
+                editor.source()
+            } else {
+                String::new()
+            }
+        });
         panel.light(editor.primary_selection().head.0);
         // The engine's word in the title is about this score only while
         // the engine runs this text of it.

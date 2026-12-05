@@ -484,7 +484,7 @@ mod tests {
             // session is brought to it.
             engine
                 .session
-                .reload_at("setcpm(150/4); $: s(\"bd\")", false, 0.0)
+                .reload_at("setcpm(150/4); $: s(\"bd\")", Language::Strudel, 0.0)
                 .expect("tempo change");
             let moved = midi_clock::bpm(engine.session.cps());
             assert!(moved > founded + 1.0, "the score really moved: {moved}");

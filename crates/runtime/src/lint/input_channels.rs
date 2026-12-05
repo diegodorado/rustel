@@ -496,13 +496,18 @@ fn numeric_slider(code: &str, span: Range<usize>, context: &LintContext) -> bool
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Language;
     use crate::lint::{lint_with, rejection_of};
     use crate::samples::SampleLibrary;
 
     fn input_findings(source: &str, mini: bool, channels: Option<usize>) -> Vec<Diagnostic> {
         lint_with(
             source,
-            mini,
+            if mini {
+                Language::Mini
+            } else {
+                Language::Strudel
+            },
             None,
             &LintContext {
                 input_channels: channels,
@@ -515,7 +520,7 @@ mod tests {
     }
 
     fn input_notes(source: &str) -> Vec<Diagnostic> {
-        lint_with(source, false, None, &LintContext::default())
+        lint_with(source, Language::Strudel, None, &LintContext::default())
             .into_iter()
             .filter(|finding| {
                 finding.level == Level::Note && finding.message.contains("native audio input")
@@ -526,7 +531,7 @@ mod tests {
     #[test]
     fn sample_controls_on_pure_input_have_one_nonblocking_hint() {
         let source = "s(\"in:0 in:1\").speed(.5).begin(.1).end(.8).gain(slider(1,0,2))";
-        let findings = lint_with(source, false, None, &LintContext::default());
+        let findings = lint_with(source, Language::Strudel, None, &LintContext::default());
         assert_eq!(findings.len(), 1, "{findings:?}");
         assert_eq!(findings[0].level, Level::Note);
         assert_eq!(&source[findings[0].from..findings[0].to], "speed");
@@ -564,7 +569,7 @@ mod tests {
             setup_names: vec!["s".into()],
             ..LintContext::default()
         };
-        let findings = lint_with("s(\"in\").speed(2)", false, None, &context);
+        let findings = lint_with("s(\"in\").speed(2)", Language::Strudel, None, &context);
         assert!(
             findings.iter().all(|finding| finding.level != Level::Note),
             "{findings:?}"
@@ -582,7 +587,7 @@ mod tests {
             format!("{repeated}; s(\"in:2323\")"),
             format!("{repeated}; definitelyNotAFunction()"),
         ] {
-            let findings = lint_with(&source, false, None, &LintContext::default());
+            let findings = lint_with(&source, Language::Strudel, None, &LintContext::default());
             assert_eq!(findings.len(), 1, "{source}: {findings:?}");
             assert_eq!(findings[0].level, Level::Value);
             assert!(rejection_of(&source, &findings).is_some());
@@ -734,7 +739,7 @@ mod tests {
             setup_names: vec!["n".into()],
             ..LintContext::default()
         };
-        let findings = lint_with("n(3).s(\"in\")", false, None, &context);
+        let findings = lint_with("n(3).s(\"in\")", Language::Strudel, None, &context);
         assert!(
             findings
                 .iter()
@@ -811,7 +816,15 @@ mod tests {
         let findings = input_findings(single_quoted, false, Some(2));
         assert_eq!(findings.len(), 1, "{findings:?}");
         assert_eq!(&single_quoted[findings[0].from..findings[0].to], "in:2323");
-        assert!(lint_with("note('in')", false, None, &LintContext::default()).is_empty());
+        assert!(
+            lint_with(
+                "note('in')",
+                Language::Strudel,
+                None,
+                &LintContext::default()
+            )
+            .is_empty()
+        );
         // A sibling's override does not rewrite the first input.
         let source = "stack(s(\"in:2323\"), s(\"in:2323\").n(0))";
         let findings = input_findings(source, false, Some(2));
@@ -852,7 +865,7 @@ mod tests {
             ..LintContext::default()
         };
         let source = "s(\"in:2323\").gain(slider(1,0,2))";
-        let findings = lint_with(source, false, None, &context);
+        let findings = lint_with(source, Language::Strudel, None, &context);
         assert!(
             findings
                 .iter()
@@ -881,7 +894,7 @@ mod tests {
                 setup_names: vec![name.into()],
                 ..LintContext::default()
             };
-            let findings = lint_with(&source, false, None, &context);
+            let findings = lint_with(&source, Language::Strudel, None, &context);
             assert!(
                 findings
                     .iter()
@@ -1014,7 +1027,7 @@ mod tests {
             "samples({in:['x.wav']})\ns(\"in:2323\")",
             "s(\"in:2323\").bank('other')",
         ] {
-            let findings = lint_with(source, false, Some(&library), &context);
+            let findings = lint_with(source, Language::Strudel, Some(&library), &context);
             assert_eq!(
                 findings
                     .iter()
@@ -1026,9 +1039,22 @@ mod tests {
         }
         // Custom sample counts do not change native input's channel rules;
         // ordinary explicit sample checks and wrapped `.n(...)` stay intact.
-        assert!(lint_with("s(\"in:1.9\")", false, Some(&library), &context).is_empty());
-        assert!(lint_with("s(\"bd\").n(2323)", false, Some(&library), &context).is_empty());
-        let findings = lint_with("s(\"bd:2323\")", false, Some(&library), &context);
+        assert!(lint_with("s(\"in:1.9\")", Language::Strudel, Some(&library), &context).is_empty());
+        assert!(
+            lint_with(
+                "s(\"bd\").n(2323)",
+                Language::Strudel,
+                Some(&library),
+                &context
+            )
+            .is_empty()
+        );
+        let findings = lint_with(
+            "s(\"bd:2323\")",
+            Language::Strudel,
+            Some(&library),
+            &context,
+        );
         assert_eq!(findings.len(), 1);
         assert_eq!(findings[0].level, Level::Note);
         assert!(findings[0].message.starts_with("bd:2323 plays bd:0 "));

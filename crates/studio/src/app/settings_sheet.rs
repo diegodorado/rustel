@@ -2161,7 +2161,7 @@ mod tests {
             // Down to the machine rows at the page's end, onto max
             // polyphony: past the set rows, the load mode and the output
             // buffer.
-            for _ in 0..15 {
+            for _ in 0..16 {
                 press(&mut app, KeyCode::Down, KeyModifiers::NONE);
             }
             press(&mut app, KeyCode::Right, KeyModifiers::NONE);
@@ -2184,7 +2184,7 @@ mod tests {
             app.settings_sheet = Some(sheet);
             app.focus = Focus::Panel(PanelKind::Settings);
             // Down onto the load mode, past the set rows.
-            for _ in 0..13 {
+            for _ in 0..14 {
                 press(&mut app, KeyCode::Down, KeyModifiers::NONE);
             }
             press(&mut app, KeyCode::Right, KeyModifiers::NONE);
