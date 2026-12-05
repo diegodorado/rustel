@@ -1140,11 +1140,7 @@ impl StudioPrefs {
             default_language: self
                 .default_language
                 .as_deref()
-                .and_then(|extension| {
-                    Language::ALL
-                        .into_iter()
-                        .find(|language| language.extension() == extension)
-                })
+                .and_then(|extension| extension.parse::<Language>().ok())
                 .unwrap_or(defaults.default_language),
             format: self
                 .format
