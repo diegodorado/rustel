@@ -128,15 +128,15 @@ fn install_plugin<'js>(
         .and_then(text_of)
         .filter(|name| !name.trim().is_empty());
     let Some(name) = name else {
-        // A pattern of names would choose a plugin per note, but a plugin
-        // is set up once, when the score is built.
-        let forms = if !args.0.is_empty() {
-            format!(
+        let forms = match args.0.first() {
+            None => String::new(),
+            // A pattern of names would choose a plugin per note, but a
+            // plugin is set up once, when the score is built.
+            Some(first) if unwrap_pattern(first).is_some() => format!(
                 " A pattern of names cannot choose one: write one name, as .{call}(\"ott\"). \
                  A name with a space in a variable takes single quotes: 'serum 2'."
-            )
-        } else {
-            String::new()
+            ),
+            Some(_) => format!(" Write the name in quotes, as .{call}(\"ott\")."),
         };
         return Err(rquickjs::Exception::throw_type(
             &ctx,
