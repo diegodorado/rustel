@@ -2045,6 +2045,20 @@ mod tests {
             panic!("the apply never landed");
         }
 
+        /// A playing scene whose language changes is read again on its next
+        /// update, though its text is the same.
+        #[test]
+        fn a_language_change_is_not_a_repeat_of_what_plays() {
+            let directory = tempfile::tempdir().expect("temp dir");
+            let (mut app, scene) = playing_app(directory.path(), true);
+            let score = app.editor().source();
+            playing_this(&mut app, scene, &score);
+            assert!(app.install_would_be_redundant(scene, &score));
+
+            app.set_scene_language(Language::Tidal);
+            assert!(!app.install_would_be_redundant(scene, &score));
+        }
+
         /// A paused edit that adds no instruction sends nothing to the
         /// engine: a lane that fires on each update, such as `oneshot`,
         /// does not fire for a label half typed. The file still takes the

@@ -397,12 +397,28 @@ impl App {
         (language != Language::Mini && language != scene.language()).then_some(language)
     }
 
+    /// Give the current scene's file `language`. A save in flight lands
+    /// first, so none writes the old name again. What sounds of the scene
+    /// was read in its old language, so its next update reads the text again.
+    fn write_current_in(&mut self, language: Language) -> Result<(), SceneError> {
+        let scene = self.scenes.current();
+        let (id, changes) = (scene.id, scene.language() != language);
+        if changes {
+            self.wait_for_saves();
+        }
+        self.scenes.set_current_language(language)?;
+        if changes && self.audible_scene == Some(id) {
+            self.installed_revision = None;
+        }
+        Ok(())
+    }
+
     /// Write the current score in the language its `@lang` field names: its
     /// file takes that extension. False when the file cannot take it, which
     /// is ribboned like a refused `@title`.
     pub(super) fn write_current_in_declared(&mut self, language: Language) -> bool {
         let name = self.scenes.current().name().to_owned();
-        let written = match self.scenes.set_current_language(language) {
+        let written = match self.write_current_in(language) {
             Ok(()) => {
                 self.refresh_set_panel(None);
                 self.persist_manifest();
@@ -523,10 +539,9 @@ impl App {
         let scene = self.scenes.current();
         let (scene_id, name, dirty) = (scene.id, scene.name(), scene.dirty);
         let source = Arc::<str>::from(scene.editor.source());
-        match self.scenes.set_current_language(language) {
+        match self.write_current_in(language) {
             Ok(()) => {
-                // As for a rename: an in-flight save still targets the old
-                // path, so the renamed file is written again.
+                // The text the editor holds goes to the renamed file.
                 if dirty {
                     self.write_scene(scene_id, source);
                 }
