@@ -623,6 +623,7 @@ fn mondo_plugin<'js>(
         ));
     };
     let mut call_args = vec![name];
+    // An even count: the name is out, and so is a piped pattern.
     let pairs: Vec<_> = args.collect();
     // A pipe whose last key has no value makes the count odd, as a call
     // on its own: the pattern then stands where that value would, and a
@@ -638,20 +639,15 @@ fn mondo_plugin<'js>(
     }
     if !pairs.is_empty() {
         let config = rquickjs::Object::new(ctx.clone())?;
-        for pair in pairs.chunks(2) {
-            let [key, value] = pair else {
-                return Err(throw_type_error(
-                    ctx,
-                    &format!("mondo: each parameter of {call} needs a value"),
-                ));
-            };
-            let key = text_of(key).ok_or_else(|| {
+        let mut pairs = pairs.into_iter();
+        while let (Some(key), Some(value)) = (pairs.next(), pairs.next()) {
+            let key = text_of(&key).ok_or_else(|| {
                 throw_type_error(
                     ctx,
                     &format!("mondo: a parameter of {call} is named by a word"),
                 )
             })?;
-            config.set(key, value.clone())?;
+            config.set(key, value)?;
         }
         call_args.push(config.into_value());
     }
