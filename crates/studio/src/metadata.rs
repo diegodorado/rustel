@@ -93,12 +93,18 @@ pub fn lang_field_edit(text: &str, language: Language) -> Option<(Range<usize>, 
     let span = field_span(text, "lang", Comments::ANY)?;
     let comments = Comments::of(language);
     let name = language.extension();
+    // A field with no value has no space after its name to write one at.
+    let space = if text[..span.value.start].ends_with(char::is_whitespace) {
+        ""
+    } else {
+        " "
+    };
     let (range, replacement) = match (span.marker, comments.lines.first()) {
         (Some(marker), Some(own)) => (
             marker.start..span.value.end,
-            format!("{own}{}{name}", &text[marker.end..span.value.start]),
+            format!("{own}{}{space}{name}", &text[marker.end..span.value.start]),
         ),
-        (None, _) if comments.blocks => (span.value, name.to_owned()),
+        (None, _) if comments.blocks => (span.value, format!("{space}{name}")),
         _ => (span.line, String::new()),
     };
     (text[range.clone()] != replacement).then_some((range, replacement))
@@ -258,6 +264,10 @@ mod tests {
             Some("// @language x\n  -- @lang tidal\ns [bd]\n")
         );
         assert_eq!(edit(mondo, Language::Mondo), None);
+        assert_eq!(
+            edit("// @lang\ns [bd]\n", Language::Mondo).as_deref(),
+            Some("// @lang mondo\ns [bd]\n")
+        );
         assert_eq!(
             edit(mondo, Language::Mini).as_deref(),
             Some("// @language x\ns [bd]\n")
