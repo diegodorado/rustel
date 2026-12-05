@@ -1069,8 +1069,6 @@ impl App {
     }
 }
 
-/// The namespace of a name written after a dot. Pattern methods share
-/// their namespace with pattern globals.
 /// The function a Mondo argument at `caret` belongs to, and where the
 /// argument's text starts: the first word of the application the caret
 /// stands in, which begins after a `#`, a `$`, an unclosed `(` or a new line
@@ -1111,6 +1109,8 @@ fn word_ending(text: &str) -> Option<String> {
         .then(|| name.to_owned())
 }
 
+/// The namespace of a name written after a dot. Pattern methods share
+/// their namespace with pattern globals.
 fn member_scope(scope: ReferenceScope) -> ReferenceScope {
     match scope {
         ReferenceScope::Kabelsalat => ReferenceScope::KabelsalatMember,
