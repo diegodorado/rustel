@@ -8,6 +8,7 @@
 #![cfg(feature = "hydra")]
 
 use rustel_hydra::{HYDRA_PROGRAM_VERSION, HydraNode, HydraSource, HydraStatement};
+use rustel_runtime::Language;
 use rustel_runtime::{HydraUpdate, RuntimeError, Session};
 
 #[path = "hydra/numeric_arguments.rs"]
@@ -458,7 +459,7 @@ fn a_hap_budget_refusal_discards_staged_visuals_before_a_mini_score() {
             osc(10).out()
             $: s("hh*16")
             "#,
-            false,
+            Language::Strudel,
             0.0,
         )
         .expect_err("the score exceeds the hap budget");
@@ -472,7 +473,7 @@ fn a_hap_budget_refusal_discards_staged_visuals_before_a_mini_score() {
     // Explicit mini reloads do not evaluate JavaScript or replace the staged
     // Hydra recording. A stale recording would be promoted at this commit.
     session
-        .reload_at("bd", true, 0.0)
+        .reload_at("bd", Language::Mini, 0.0)
         .expect("an ordinary mini score still installs");
     assert_eq!(session.generation(), 1);
     assert!(

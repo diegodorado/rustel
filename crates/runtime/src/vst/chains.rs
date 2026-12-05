@@ -5733,11 +5733,12 @@ mod tests {
         // try either. A try of no copy calls no host.
         #[cfg(feature = "device-audio")]
         {
+            use crate::Language;
             let edit = format!("{score}\n$: s(\"hh\").vst(\"a plugin of the edit\")");
             let stopped = std::sync::atomic::AtomicBool::new(false);
-            let reload = export.reload_live(&edit, false, &stopped, || 0.5);
+            let reload = export.reload_live(&edit, Language::Strudel, &stopped, || 0.5);
             assert!(matches!(reload, Ok(crate::LiveReload::Installed(_))));
-            let prepared = export.prepare_reload(score, false, 0.0, &stopped, || 0.6);
+            let prepared = export.prepare_reload(score, Language::Strudel, 0.0, &stopped, || 0.6);
             assert!(!prepared.expect("prepare"));
             assert_eq!(export.retry_plugins(), 0);
             assert_eq!(retry(&Mutex::new(Chains::new()), None, 48_000), 0);

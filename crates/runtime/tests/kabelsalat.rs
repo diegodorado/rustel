@@ -1,6 +1,7 @@
 //! Score-to-audio checks for graph sources, effects, and replacement errors.
 
 use rustel_fraction::Fraction;
+use rustel_runtime::Language;
 use rustel_runtime::{QUERY_WORKER_STACK_BYTES, Session};
 use std::sync::atomic::AtomicBool;
 
@@ -53,17 +54,18 @@ fn invalid_graph_replacements_keep_the_playing_score() {
         session.set_direct_diagnostic_logging(false);
         let stopped = AtomicBool::new(false);
         session
-            .reload_at_cancellable("pure('playing')", false, 0.0, &stopped)
+            .reload_at_cancellable("pure('playing')", Language::Strudel, 0.0, &stopped)
             .expect("initial score");
         for source in [
             "K(midifreq().out())",
             "K(n(1).raw('unknown(t)').out())",
             "K(n(Infinity).out())",
         ] {
-            let error = match session.reload_at_cancellable(source, false, 0.1, &stopped) {
-                Err(error) => error,
-                Ok(generation) => panic!("accepted invalid graph {source}: {generation}"),
-            };
+            let error =
+                match session.reload_at_cancellable(source, Language::Strudel, 0.1, &stopped) {
+                    Err(error) => error,
+                    Ok(generation) => panic!("accepted invalid graph {source}: {generation}"),
+                };
             assert!(!error.to_string().is_empty());
             let haps = session
                 .query(Fraction::ZERO, Fraction::ONE)

@@ -219,25 +219,42 @@ impl App {
     /// The double-quoted string the caret stands inside and the call it
     /// belongs to, for completion: `("s", "Akai", range-of-Akai)` with the
     /// caret after `s("Akai`. The names valid in there are sounds, scales
-    /// or chords - never functions.
+    /// or chords - never functions. In Tidal the call is the word before
+    /// the string, as in `s "Akai`; in Mondo, whose arguments are not
+    /// quoted, it is the word that opens the application, as in `s Akai`;
+    /// and a mini-notation text is all the argument of `s`.
     pub(super) fn string_completion_at_caret(&self) -> Option<(String, String, Range<ByteOffset>)> {
         let editor = self.editor();
         let caret = self.name_caret();
-        let document = editor.document();
-        let line = document.line_of(caret).ok()?;
-        let start = document.line_start(line);
-        let text = document.slice(start..caret).ok()?;
-        let bytes = text.as_bytes();
-        let (open, quote) = open_quote(bytes)?;
         let source = editor.source();
-        let object_callee = self
-            .object_key_before_string_at_caret()
-            .and_then(|_| self.enclosing_call_at_caret().map(|(callee, _)| callee));
-        let callee = object_callee
-            .or_else(|| {
-                rustel_runtime::lint::callee_before(&source, start.0 + open).map(str::to_owned)
-            })
-            .or_else(|| self.enclosing_call_at_caret().map(|(callee, _)| callee))?;
+        // Where the argument's text starts, the quote that closes it, and
+        // the call it belongs to.
+        let (inside, quote, callee) = match self.scenes.current().language() {
+            Language::Mini => (0, b'"', "s".to_owned()),
+            Language::Mondo => {
+                let (callee, inside) = mondo_argument(&source, caret.0)?;
+                (inside, b'"', callee)
+            }
+            Language::Tidal => {
+                let line = source[..caret.0].rfind('\n').map_or(0, |at| at + 1);
+                let (open, quote) = open_quote(&source.as_bytes()[line..caret.0])?;
+                let callee = word_ending(&source[..line + open])?;
+                (line + open + 1, quote, callee)
+            }
+            Language::Strudel => {
+                let line = source[..caret.0].rfind('\n').map_or(0, |at| at + 1);
+                let (open, quote) = open_quote(&source.as_bytes()[line..caret.0])?;
+                let object_callee = self
+                    .object_key_before_string_at_caret()
+                    .and_then(|_| self.enclosing_call_at_caret().map(|(callee, _)| callee));
+                let callee = object_callee
+                    .or_else(|| {
+                        rustel_runtime::lint::callee_before(&source, line + open).map(str::to_owned)
+                    })
+                    .or_else(|| self.enclosing_call_at_caret().map(|(callee, _)| callee))?;
+                (line + open + 1, quote, callee)
+            }
+        };
         // The token under the caret, which is what a chosen name replaces.
         // A mini-notation string holds several - `"bd:1 sd:3 hh:4"` - and
         // the one being asked about is the one the caret stands in, colon
@@ -245,7 +262,7 @@ impl App {
         // leave `bd:1 piano:1 hh:4`. So a colon between two word
         // characters belongs to the token, in both directions; a colon at
         // either end does not.
-        let content = &bytes[open + 1..];
+        let content = &source.as_bytes()[inside..caret.0];
         // A chord writes its quality in marks no other name uses: `G^9`,
         // `A-7`, `C+`, `F#7b9`. They are part of the chord, so the token
         // has to hold them - or the chosen chord lands inside the old one
@@ -339,7 +356,6 @@ impl App {
         // string holds several names and only the one under the caret is
         // the question.
         if role.is_some_and(StringRole::whole_string) {
-            let inside = start.0 + open + 1;
             let mut close = inside;
             let bytes = source.as_bytes();
             while close < bytes.len() && bytes[close] != b'\n' {
@@ -355,7 +371,7 @@ impl App {
             let typed = source[inside..close].trim().to_owned();
             return Some((callee, typed, ByteOffset(inside)..ByteOffset(close)));
         }
-        let range = ByteOffset(start.0 + open + 1 + from)..ByteOffset(to);
+        let range = ByteOffset(inside + from)..ByteOffset(to);
         Some((callee, prefix, range))
     }
 
@@ -1051,6 +1067,46 @@ impl App {
             .map_or(source.len(), |at| caret + at);
         source[start..end].trim().is_empty()
     }
+}
+
+/// The function a Mondo argument at `caret` belongs to, and where the
+/// argument's text starts: the first word of the application the caret
+/// stands in, which begins after a `#`, a `$`, an unclosed `(` or a new line
+/// outside brackets. `None` when the caret is on that first word.
+fn mondo_argument(source: &str, caret: usize) -> Option<(String, usize)> {
+    let bytes = source.as_bytes();
+    let mut depth = 0usize;
+    let mut from = caret;
+    while from > 0 {
+        match bytes[from - 1] {
+            b']' | b'>' | b'}' | b')' => depth += 1,
+            b'[' | b'<' | b'{' | b'(' if depth > 0 => depth -= 1,
+            b'(' | b'#' | b'$' | b'\n' if depth == 0 => break,
+            _ => {}
+        }
+        from -= 1;
+    }
+    let segment = &source[from..caret];
+    let lead = segment.len() - segment.trim_start().len();
+    let name = segment[lead..]
+        .find(|character: char| !(character.is_ascii_alphanumeric() || character == '_'))
+        .map(|end| &segment[lead..lead + end])?;
+    name.starts_with(|character: char| character.is_ascii_alphabetic())
+        .then(|| (name.to_owned(), from + lead + name.len()))
+}
+
+/// The name `text` ends with, past any spaces: the function a Tidal string
+/// is given to, as `s` in `s "bd`.
+fn word_ending(text: &str) -> Option<String> {
+    let text = text.trim_end();
+    let start = text
+        .rfind(|character: char| {
+            !(character.is_ascii_alphanumeric() || matches!(character, '_' | '\''))
+        })
+        .map_or(0, |at| at + 1);
+    let name = &text[start..];
+    name.starts_with(|character: char| character.is_ascii_alphabetic())
+        .then(|| name.to_owned())
 }
 
 /// The namespace of a name written after a dot. Pattern methods share
@@ -2072,6 +2128,64 @@ mod tests {
                 opened_at - 1,
                 "an unanchored column lets the arrow through to the caret"
             );
+        }
+
+        /// Mondo, Tidal and mini-notation complete an argument from the
+        /// function it is given to, though none of them writes a call's
+        /// brackets, and a chosen function lands as a bare word.
+        #[test]
+        fn every_language_completes_its_arguments_and_names_its_functions() {
+            let directory = tempfile::tempdir().expect("temp dir");
+            let mut app = app_over(directory.path());
+            let at = |app: &mut App, language, marked: &str| {
+                app.set_scene_language(language);
+                let caret = marked.find('|').expect("caret marker");
+                app.dispatch_editor(Command::SelectAll).expect("select all");
+                app.dispatch_editor(Command::InsertText(marked.replace('|', "")))
+                    .expect("seed");
+                app.editor_mut()
+                    .set_selection(Selection::caret(ByteOffset(caret)))
+                    .expect("caret");
+                app.string_completion_at_caret()
+                    .map(|(callee, prefix, range)| {
+                        let source = app.editor().source();
+                        (
+                            callee,
+                            prefix,
+                            source[range.start.0..range.end.0].to_owned(),
+                        )
+                    })
+            };
+            let found = |callee: &str, prefix: &str, covered: &str| {
+                Some((callee.to_owned(), prefix.to_owned(), covered.to_owned()))
+            };
+            assert_eq!(
+                at(&mut app, Language::Mondo, "s b|d"),
+                found("s", "b", "bd")
+            );
+            assert_eq!(
+                at(
+                    &mut app,
+                    Language::Mondo,
+                    "$ note <\n[c3 e3]\n> # s [bd <hh pi|a>]"
+                ),
+                found("s", "pi", "pia")
+            );
+            assert_eq!(at(&mut app, Language::Mondo, "s bd # fa|"), None);
+            assert_eq!(
+                at(&mut app, Language::Tidal, "d1 $ s \"bd\" # n \"0 1|\""),
+                found("n", "1", "1")
+            );
+            assert_eq!(
+                at(&mut app, Language::Mini, "bd pi|a"),
+                found("s", "pi", "pia")
+            );
+
+            at(&mut app, Language::Tidal, "d1 $ s \"bd\" # fa|");
+            app.toggle_reference_browse();
+            app.insert_reference_name("fast".into())
+                .expect("the name lands");
+            assert_eq!(app.editor().source(), "d1 $ s \"bd\" # fast");
         }
 
         /// The token a chosen name replaces is the one the caret stands in,

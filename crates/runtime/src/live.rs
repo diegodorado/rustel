@@ -23,7 +23,7 @@ use crate::session::{
     LiveAudioScheduleError, LiveQueryBudgetMode, MIN_LIVE_QUERY_JS_BUDGET, RollbackAttempt,
 };
 use crate::{
-    FileWatch, LIVE_REPLACEMENT_MIN_HEADROOM, RuntimeError, Session, WatchLanguage, WatchPoll,
+    FileWatch, LIVE_REPLACEMENT_MIN_HEADROOM, Language, RuntimeError, Session, WatchPoll,
     WatchTarget,
 };
 #[cfg(feature = "vst")]
@@ -375,7 +375,7 @@ impl LiveFileProducer {
 
     pub fn new(
         path: impl Into<PathBuf>,
-        language: WatchLanguage,
+        language: Language,
         debounce: Duration,
         watch_poll: Duration,
     ) -> Result<Self, RuntimeError> {
@@ -393,7 +393,7 @@ impl LiveFileProducer {
     pub fn unwatched(continuation_floor: Duration) -> Result<Self, RuntimeError> {
         Self::from_loaded_sources_with_prebake_floor(
             PathBuf::from("<studio>"),
-            WatchLanguage::JavaScript,
+            Language::Strudel,
             String::new(),
             None,
             Duration::ZERO,
@@ -404,7 +404,7 @@ impl LiveFileProducer {
 
     pub fn new_with_prebake_floor(
         path: impl Into<PathBuf>,
-        language: WatchLanguage,
+        language: Language,
         debounce: Duration,
         watch_poll: Duration,
         evaluation_continuation_floor: Duration,
@@ -468,7 +468,7 @@ impl LiveFileProducer {
     /// load-and-watcher-construction race for both files.
     pub fn from_loaded_sources(
         score_path: impl Into<PathBuf>,
-        language: WatchLanguage,
+        language: Language,
         loaded_score: impl Into<String>,
         prebake: Option<(PathBuf, String)>,
         debounce: Duration,
@@ -487,7 +487,7 @@ impl LiveFileProducer {
 
     pub fn from_loaded_sources_with_prebake_floor(
         score_path: impl Into<PathBuf>,
-        language: WatchLanguage,
+        language: Language,
         loaded_score: impl Into<String>,
         prebake: Option<(PathBuf, String)>,
         debounce: Duration,
@@ -1041,7 +1041,7 @@ impl LiveFileProducer {
     pub fn arm_replacement(&mut self, generation_before: u64, generation_after: u64) {
         self.supersede_cutover(crate::ReloadEvent {
             path: PathBuf::from("<ipc>"),
-            target: WatchTarget::Score(WatchLanguage::JavaScript),
+            target: WatchTarget::Score(Language::Strudel),
             status: crate::ReloadStatus::Installed,
             generation_before,
             generation_after,
@@ -1228,7 +1228,7 @@ impl LiveFileProducer {
         } else {
             self.pending_reload_event = Some(crate::ReloadEvent {
                 path: PathBuf::from("<audio-recycle>"),
-                target: WatchTarget::Score(WatchLanguage::JavaScript),
+                target: WatchTarget::Score(Language::Strudel),
                 status: crate::ReloadStatus::Installed,
                 generation_before,
                 generation_after,
@@ -3008,9 +3008,12 @@ mod tests {
             let mut clocks = clocks.into_iter();
             let after = self
                 .session
-                .reload_with_clock_cancellable(score, false, transport.stopped_flag(), || {
-                    clocks.next().expect("two reload clocks")
-                })
+                .reload_with_clock_cancellable(
+                    score,
+                    Language::Strudel,
+                    transport.stopped_flag(),
+                    || clocks.next().expect("two reload clocks"),
+                )
                 .expect("reload candidate");
             self.producer.arm_replacement(before, after);
             after
@@ -3211,7 +3214,9 @@ mod tests {
         assert_eq!(session.confirmed_audio_generation(), Some(original));
 
         let now = output.device().clock_seconds();
-        let candidate = session.reload_at("~ ~", true, now).expect("replacement");
+        let candidate = session
+            .reload_at("~ ~", Language::Mini, now)
+            .expect("replacement");
         producer.arm_replacement(original, candidate);
         let error = producer
             .step_unwatched_with_clock_and_cutover_and_preparation(
@@ -3287,7 +3292,7 @@ mod tests {
         // The replacement's first window covers the onsets to 0.75 s. The
         // clock passes its takeover while it converts, so it is rolled back.
         let candidate = session
-            .reload_at(&format!("{SCORE}\n// again\n"), false, 0.25)
+            .reload_at(&format!("{SCORE}\n// again\n"), Language::Strudel, 0.25)
             .expect("replacement");
         producer.arm_replacement(original, candidate);
         let mut clocks = [0.25, 0.5].into_iter();
@@ -3651,7 +3656,7 @@ mod tests {
         let stopped = session.transport();
         let mut clocks = [0.0, 0.0].into_iter();
         let after = session
-            .reload_with_clock_cancellable(new, false, stopped.stopped_flag(), || {
+            .reload_with_clock_cancellable(new, Language::Strudel, stopped.stopped_flag(), || {
                 clocks.next().expect("two reload clocks")
             })
             .expect("replacement");
@@ -3736,7 +3741,7 @@ mod tests {
         let stopped = session.transport();
         let mut clocks = [0.0, 0.0].into_iter();
         let error = session
-            .reload_with_clock_cancellable(new, false, stopped.stopped_flag(), || {
+            .reload_with_clock_cancellable(new, Language::Strudel, stopped.stopped_flag(), || {
                 clocks.next().expect("two reload clocks")
             })
             .expect_err("unsustainable replacement must keep the audible score");
@@ -3786,9 +3791,12 @@ mod tests {
         let before = session.generation();
         let mut clocks = [0.4, 0.4].into_iter();
         let after = session
-            .reload_with_clock_cancellable(sustainable, false, stopped.stopped_flag(), || {
-                clocks.next().expect("two sustainable clocks")
-            })
+            .reload_with_clock_cancellable(
+                sustainable,
+                Language::Strudel,
+                stopped.stopped_flag(),
+                || clocks.next().expect("two sustainable clocks"),
+            )
             .expect("sustainable replacement");
         producer.arm_replacement(before, after);
         let mut published = None;
@@ -3816,7 +3824,7 @@ mod tests {
             .expect("third reload shield");
         let mut clocks = [0.5, 0.5].into_iter();
         let error = session
-            .reload_with_clock_cancellable(new, false, stopped.stopped_flag(), || {
+            .reload_with_clock_cancellable(new, Language::Strudel, stopped.stopped_flag(), || {
                 clocks.next().expect("two repeated refusal clocks")
             })
             .expect_err("repeated unsustainable replacement must be refused");
@@ -4106,7 +4114,7 @@ mod tests {
     fn scheduled_through_frame_is_one_past_the_latest_start_seen() {
         let mut producer = LiveFileProducer::new(
             "unused.strudel",
-            WatchLanguage::JavaScript,
+            Language::Strudel,
             Duration::ZERO,
             Duration::from_millis(2),
         )
@@ -4189,7 +4197,7 @@ mod tests {
     fn output_recovery_discards_old_rate_pending_and_stays_invisible() {
         let mut producer = LiveFileProducer::new(
             "unused.strudel",
-            WatchLanguage::JavaScript,
+            Language::Strudel,
             Duration::ZERO,
             Duration::from_millis(2),
         )
@@ -4285,7 +4293,7 @@ mod tests {
         std::fs::write(&path, "~").expect("write baseline");
         let mut producer = LiveFileProducer::new(
             &path,
-            WatchLanguage::Mini,
+            Language::Mini,
             Duration::from_millis(100),
             Duration::from_millis(2),
         )
@@ -4330,7 +4338,7 @@ mod tests {
     fn score_event(status: crate::ReloadStatus, before: u64, after: u64) -> crate::ReloadEvent {
         crate::ReloadEvent {
             path: PathBuf::from("<watched-mini>"),
-            target: WatchTarget::Score(WatchLanguage::Mini),
+            target: WatchTarget::Score(Language::Mini),
             status,
             generation_before: before,
             generation_after: after,
@@ -4546,7 +4554,7 @@ mod tests {
             let generation_after = session
                 .reload_with_clock_cancellable(
                     "setcps(1); note('d4')",
-                    false,
+                    Language::Strudel,
                     transport.stopped_flag(),
                     || 1.0,
                 )
@@ -4737,7 +4745,7 @@ mod tests {
 
         let now = output.device().render_frontier_seconds();
         let edit = session
-            .reload_at(&stretched_over_plain_lane(256), false, now)
+            .reload_at(&stretched_over_plain_lane(256), Language::Strudel, now)
             .expect("the edit");
         producer.arm_replacement(original, edit);
         let sent = turn(&mut session, &mut producer, &mut output);
@@ -4847,7 +4855,7 @@ mod tests {
         let save = |session: &mut Session, score: &str| {
             let before = session.generation();
             let stopped = std::sync::atomic::AtomicBool::new(false);
-            let saved = session.reload_live(score, false, &stopped, clock);
+            let saved = session.reload_live(score, Language::Strudel, &stopped, clock);
             assert!(matches!(saved, Ok(crate::LiveReload::Installed(_))));
             score_event(crate::ReloadStatus::Installed, before, session.generation())
         };
@@ -4882,7 +4890,9 @@ mod tests {
         session.set_continuity_margin(0.25);
         let before = session.generation();
         let edit = format!("{score}\n$: note(\"e3*16\").s(\"sine\").vst(\"rustel fixture\")");
-        session.reload_at(&edit, false, clock()).expect("an edit");
+        session
+            .reload_at(&edit, Language::Strudel, clock())
+            .expect("an edit");
         let saved = score_event(crate::ReloadStatus::Installed, before, session.generation());
         turn(&mut session, &mut producer, Some(saved));
         assert!(!producer.generation_needs_prefill, "an edit held");
@@ -4900,10 +4910,12 @@ mod tests {
         // that never waits.
         let (mut session, mut producer) = empty();
         session
-            .reload_at("silence", false, clock())
+            .reload_at("silence", Language::Strudel, clock())
             .expect("a score");
         let before = session.generation();
-        session.reload_at(score, false, clock()).expect("a save");
+        session
+            .reload_at(score, Language::Strudel, clock())
+            .expect("a save");
         let saved = score_event(crate::ReloadStatus::Installed, before, session.generation());
         let armed = Instant::now();
         assert!(turn(&mut session, &mut producer, Some(saved)).is_empty());
@@ -4971,7 +4983,9 @@ mod tests {
         );
         session.start_next_from_zero();
         let before = session.generation();
-        session.reload_at(score, false, clock()).expect("a rewind");
+        session
+            .reload_at(score, Language::Strudel, clock())
+            .expect("a rewind");
         let saved = score_event(crate::ReloadStatus::Installed, before, session.generation());
         let events = first_window(&mut session, &mut producer, Some(saved));
         let downbeat = session.cycle_at_time(events[0].target_frame as f64 / 48_000.0);
@@ -5056,7 +5070,7 @@ mod tests {
 
         let now = output.device().render_frontier_seconds();
         let edit = session
-            .reload_at(&lane("e3"), false, now)
+            .reload_at(&lane("e3"), Language::Strudel, now)
             .expect("the edit");
         producer.arm_replacement(original, edit);
         let sent = turn(&mut session, &mut producer, &mut output);
@@ -5367,7 +5381,7 @@ mod panic_tests {
         let restored = session.generation();
         let source = "note('g4').s('triangle').fast(8).gain(0.1)";
         let replacement = session
-            .reload_at(source, false, now)
+            .reload_at(source, Language::Strudel, now)
             .expect("a later command installs valid source");
         producer.arm_replacement(restored, replacement);
         let mut published = Vec::new();
@@ -5400,7 +5414,7 @@ mod panic_tests {
         let path = directory.path().join("score.strudel");
         producer.score_watch = FileWatch::from_loaded_source(
             &path,
-            WatchTarget::Score(WatchLanguage::JavaScript),
+            WatchTarget::Score(Language::Strudel),
             GOOD,
             Duration::ZERO,
         );
@@ -5872,7 +5886,7 @@ mod hand_rendered {
                     let after = session
                         .reload_with_clock_cancellable(
                             text,
-                            false,
+                            Language::Strudel,
                             transport.stopped_flag(),
                             || device.clock_seconds(),
                         )

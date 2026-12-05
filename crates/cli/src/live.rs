@@ -195,7 +195,7 @@ pub(super) fn run_musician(
 
 pub(super) fn watch_file(
     input: &SourceInput,
-) -> Result<(&std::path::Path, rustel_runtime::WatchLanguage), RuntimeError> {
+) -> Result<(&std::path::Path, Language), RuntimeError> {
     let path = input
         .file
         .as_deref()
@@ -222,15 +222,43 @@ pub(super) fn watch_file(
             RuntimeError::Message(format!("cannot create {}: {error}", path.display()))
         })?;
     }
-    // A watched score is always a full score: JavaScript, with
-    // mini-notation inside quoted strings.
-    Ok((path, rustel_runtime::WatchLanguage::JavaScript))
+    // Every save is read in the language of the file's extension, as the
+    // first load was.
+    Ok((path, input.language()))
+}
+
+#[cfg(test)]
+mod watch_file_tests {
+    use super::*;
+
+    /// Every save of a watched file is read in the language of its
+    /// extension, not as Strudel.
+    #[test]
+    fn a_watched_file_is_read_in_the_language_of_its_extension() {
+        let home = tempfile::tempdir().expect("temporary set");
+        for (name, language) in [
+            ("song.strudel", Language::Strudel),
+            ("song.mondo", Language::Mondo),
+            ("song.tidal", Language::Tidal),
+            ("song.mini", Language::Mini),
+            ("song.txt", Language::Strudel),
+        ] {
+            let input = SourceInput {
+                file: Some(home.path().join(name)),
+                eval: None,
+                sample_access: SampleAccessArgs::default(),
+            };
+            let (path, watched) = watch_file(&input).expect("watch the file");
+            assert!(path.is_file(), "{name} is created to be watched");
+            assert_eq!(watched, language, "{name}");
+        }
+    }
 }
 
 #[cfg(feature = "device-audio")]
 pub(super) fn build_live_producer(
     path: &std::path::Path,
-    language: rustel_runtime::WatchLanguage,
+    language: Language,
     loaded: &LoadedLiveSources,
     debounce: std::time::Duration,
     watch_poll: std::time::Duration,
@@ -773,7 +801,7 @@ mod live_capture_tests {
 mod live_panic_tests {
     use super::*;
     use rustel_audio::device::ManualLiveOutput;
-    use rustel_runtime::{ReloadStatus, WatchLanguage, WatchPoll};
+    use rustel_runtime::{Language, ReloadStatus, WatchPoll};
     use std::sync::Arc;
     use std::time::Duration;
 
@@ -799,7 +827,7 @@ mod live_panic_tests {
             .expect("bind output");
         let mut producer = build_live_producer(
             &path,
-            WatchLanguage::JavaScript,
+            Language::Strudel,
             &loaded,
             Duration::from_millis(120),
             Duration::from_millis(250),

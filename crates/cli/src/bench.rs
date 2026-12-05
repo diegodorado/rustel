@@ -144,7 +144,14 @@ pub(crate) fn run_bench(
     let mut session = Session::with_config(config)?;
     let _watcher = watch_for_interrupt(session.transport());
 
-    let eval_timed = measure_seam(|| evaluate_source(&mut session, &source, &EVALUATION_CANCELLED));
+    let eval_timed = measure_seam(|| {
+        evaluate_source(
+            &mut session,
+            &source,
+            input.language(),
+            &EVALUATION_CANCELLED,
+        )
+    });
     eval_timed.value?;
 
     let engine = if session.evaluated_natively() {

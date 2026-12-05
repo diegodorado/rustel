@@ -93,7 +93,7 @@ pub(super) struct RecoveryPrebake {
 }
 
 struct RecoveryCheckpoint {
-    source: Option<(Arc<str>, bool)>,
+    source: Option<(Arc<str>, Language)>,
     /// The document of `source`: the replay reads the source in it. See
     /// [`Session::set_plugin_document`].
     #[cfg(feature = "vst")]
@@ -343,17 +343,14 @@ impl Session {
     fn recovery_checkpoint(&self, now: f64) -> RecoveryCheckpoint {
         let cps = self.scheduler.cps();
         let cycle = self.scheduler.cycle_at_time(now);
-        let source = self
-            .last_source
-            .clone()
-            .map(|source| (source, self.last_path == EvaluateSource::MiniRust));
+        let source = self.last_source.clone();
         #[cfg(feature = "device-audio")]
         // The last confirmed audio wins over an unconfirmed install; before
         // any window has sounded, the installed score is all there is.
         let source = self
             .audible_source
             .as_ref()
-            .map(|source| (source.source.clone(), source.mini))
+            .map(|source| (source.source.clone(), source.language))
             .or(source);
         #[cfg(feature = "device-audio")]
         let (cps, cycle) = self.audible_source.as_ref().map_or((cps, cycle), |source| {
@@ -540,12 +537,12 @@ impl Session {
             }
             // Setup restores globals. The audible score keeps its later settings.
             self.js.adopt_runtime_settings(&settings);
-            if let Some((source, mini)) = &checkpoint.source {
+            if let Some((source, language)) = &checkpoint.source {
                 // The source reads in its document, so each of its lanes
                 // keeps its number and its chain.
                 #[cfg(feature = "vst")]
                 self.lanes.set_reading(checkpoint.document);
-                self.reload_at_cancellable(source, *mini, now, &NEVER_CANCELLED)?;
+                self.reload_at_cancellable(source, *language, now, &NEVER_CANCELLED)?;
                 // Score evaluation resets join. Restore the later host selection.
                 let join = settings.with(rustel_core::compose::default_alignment);
                 self.set_default_join(join);
@@ -562,13 +559,13 @@ impl Session {
             self.recovered_source = checkpoint.source.as_ref().map(|(source, _)| source.clone());
             self.recovery_generation = self.generation();
             #[cfg(feature = "device-audio")]
-            if let (Some(generation), Some((source, mini))) =
+            if let (Some(generation), Some((source, language))) =
                 (checkpoint.confirmed_generation, checkpoint.source.as_ref())
             {
                 self.audible_source = Some(AudibleSource {
                     generation,
                     source: source.clone(),
-                    mini: *mini,
+                    language: *language,
                     settings: self.js.snapshot_published_runtime_settings(),
                     csound: self.csound_snapshot(),
                     cps: checkpoint.cps,
@@ -661,7 +658,7 @@ mod tests {
             let cycle = session.cycle_at_time(0.5);
             session.inject_panic_for_test(point);
             let error = session
-                .reload_at(CANDIDATE, false, 0.5)
+                .reload_at(CANDIDATE, Language::Strudel, 0.5)
                 .expect_err("candidate panics");
             assert_panic(error, &format!("{point:?}"));
             assert_eq!(session.active_source(), Some(GOOD));
@@ -681,7 +678,7 @@ mod tests {
                     .is_empty()
             );
             session
-                .reload_at(CANDIDATE, false, 1.0)
+                .reload_at(CANDIDATE, Language::Strudel, 1.0)
                 .expect("the next edit works");
             assert_eq!(session.active_source(), Some(CANDIDATE));
         }
@@ -700,7 +697,9 @@ mod tests {
             session.evaluate(&source).expect("plugin source");
             // A new lane above: the plugin lane keeps its number.
             let moved = format!("$: s('hh')\n{}", source.replace("orbit(1)", "orbit(2)"));
-            session.reload_at(&moved, false, 0.1).expect("move plugin");
+            session
+                .reload_at(&moved, Language::Strudel, 0.1)
+                .expect("move plugin");
             moved
         };
         #[cfg(feature = "vst")]
@@ -896,7 +895,7 @@ mod tests {
         ));
         assert_eq!(session.recovery_epoch(), epoch);
         session
-            .reload_at(CANDIDATE, false, 0.5)
+            .reload_at(CANDIDATE, Language::Strudel, 0.5)
             .expect("a new edit unblocks playback");
         assert_eq!(session.active_source(), Some(CANDIDATE));
     }
@@ -912,7 +911,7 @@ mod tests {
             for candidate in [CANDIDATE, "note(60).s('square')"] {
                 session.inject_panic_for_test(point);
                 session
-                    .reload_at(candidate, false, 0.5)
+                    .reload_at(candidate, Language::Strudel, 0.5)
                     .expect_err("candidate panics");
                 assert_eq!(session.active_source(), Some(GOOD));
             }
@@ -937,7 +936,8 @@ mod tests {
             for now in [0.1, 0.2] {
                 session.schedule_through(now, now).expect("cover");
                 session.inject_panic_for_test(SessionPanicPoint::Query);
-                let reload = session.reload_live(&candidate, false, &stopped, || now + 0.05);
+                let reload =
+                    session.reload_live(&candidate, Language::Strudel, &stopped, || now + 0.05);
                 reload.expect_err("the read of the muted lane panics");
                 assert_eq!(session.active_source(), Some(GOOD));
             }
@@ -961,7 +961,7 @@ mod tests {
         for candidate in [CANDIDATE, "note(60).s('square')"] {
             session.inject_panic_for_test(SessionPanicPoint::Evaluation);
             session
-                .reload_at(candidate, false, 0.5)
+                .reload_at(candidate, Language::Strudel, 0.5)
                 .expect_err("candidate panics before restored audio is confirmed");
             assert_eq!(session.active_source(), Some(GOOD));
             assert_eq!(
@@ -981,7 +981,7 @@ mod tests {
         let expected_cps = session.cps();
         let expected_cycle = session.cycle_at_time(1.25);
         session
-            .reload_at("setcps(2); note(72).s('triangle')", false, 1.0)
+            .reload_at("setcps(2); note(72).s('triangle')", Language::Strudel, 1.0)
             .expect("candidate awaits its first audio window");
         assert_eq!(session.cps(), 2.0);
         session.inject_panic_for_test(SessionPanicPoint::Query);
@@ -1012,7 +1012,11 @@ mod tests {
         assert_eq!(session.active_source(), None);
         assert_eq!(session.js.get_number("recoveryNote").unwrap(), 48.0);
         session
-            .reload_at("note(recoveryNote + 12).s('sine').fast(8)", false, 0.5)
+            .reload_at(
+                "note(recoveryNote + 12).s('sine').fast(8)",
+                Language::Strudel,
+                0.5,
+            )
             .expect("the next edit still sees the setup");
     }
 
@@ -1138,7 +1142,9 @@ mod tests {
         session.set_default_join(rustel_core::compose::Alignment::Mix);
         session.set_default_voicings(Some("lefthand"));
         session.with_runtime_settings(|| rustel_core::settings::set_max_polyphony(99));
-        session.reload_at(CANDIDATE, false, 0.0).expect("candidate");
+        session
+            .reload_at(CANDIDATE, Language::Strudel, 0.0)
+            .expect("candidate");
         session.inject_panic_for_test(SessionPanicPoint::Query);
         session
             .schedule_through(0.0, 0.5)
@@ -1176,7 +1182,7 @@ mod tests {
                 .is_empty()
         );
         session
-            .reload_at("note(recoveryNote + 12).s('sine')", false, 0.5)
+            .reload_at("note(recoveryNote + 12).s('sine')", Language::Strudel, 0.5)
             .expect("next edit");
     }
 
@@ -1312,7 +1318,9 @@ mod tests {
             !library.knows("unapplied"),
             "rejected replay registered a sample"
         );
-        session.reload_at(GOOD, false, 0.5).expect("next edit");
+        session
+            .reload_at(GOOD, Language::Strudel, 0.5)
+            .expect("next edit");
     }
 
     #[test]
@@ -1344,7 +1352,9 @@ mod tests {
                 .is_none_or(Vec::is_empty)
         );
         assert_eq!(session.csound_snapshot(), crate::CsoundSnapshot::default());
-        session.reload_at(GOOD, false, 0.5).expect("next edit");
+        session
+            .reload_at(GOOD, Language::Strudel, 0.5)
+            .expect("next edit");
     }
 
     use super::*;
@@ -1420,10 +1430,10 @@ mod tests {
             .expect("injected replay-policy target");
         let audible_generation = session.generation();
         session
-            .reload_at("s('sd')", false, 0.1)
+            .reload_at("s('sd')", Language::Strudel, 0.1)
             .expect("unpublished B");
         session
-            .reload_at("s('hh')", false, 0.2)
+            .reload_at("s('hh')", Language::Strudel, 0.2)
             .expect("unpublished C");
 
         let audible = session.audible_source.as_ref().expect("audible snapshot");
@@ -1462,7 +1472,7 @@ mod tests {
                 session
                     .reload_at(
                         "loadCSound`instr probe\naOut init .1\nouts aOut,aOut\nendin`\nsilence",
-                        false,
+                        Language::Strudel,
                         0.1,
                     )
                     .expect("unconfirmed orchestra");
@@ -1499,7 +1509,9 @@ mod tests {
                 .expect("retain playing source");
             let chain = plugin_chain(&session);
             let moved = source.replace("orbit(1)", "orbit(2)");
-            session.reload_at(&moved, false, 0.1).expect("move to two");
+            session
+                .reload_at(&moved, Language::Strudel, 0.1)
+                .expect("move to two");
             assert_eq!(plugin_chain(&session), chain);
             // A cancelled text with a different lane. Then an edit of the
             // lane and a new lane above in one evaluation: the lane keeps
@@ -1508,13 +1520,17 @@ mod tests {
             let other = r#"$: note("a1 e2").lpf(400)"#;
             for cancelled in [other, moved.as_str()] {
                 assert!(matches!(
-                    session.evaluate_cancellable(cancelled, &AtomicBool::new(true)),
+                    session.evaluate_cancellable(
+                        cancelled,
+                        Language::Strudel,
+                        &AtomicBool::new(true)
+                    ),
                     Err(RuntimeError::Cancelled)
                 ));
                 assert_eq!(plugin_chain(&session), chain);
             }
             session
-                .reload_at(&moved, false, 0.2)
+                .reload_at(&moved, Language::Strudel, 0.2)
                 .expect("move to three");
             assert_eq!(plugin_note(&session)["__rustel_lane"], "#0");
             assert_eq!(plugin_chain(&session), chain);
@@ -1523,7 +1539,7 @@ mod tests {
             // the number it had.
             session.set_plugin_document(2);
             session
-                .reload_at(other, false, 0.25)
+                .reload_at(other, Language::Strudel, 0.25)
                 .expect("no plugin lane");
             assert_eq!(session.lanes.document(), 2);
             assert_eq!(
@@ -1545,17 +1561,24 @@ mod tests {
             let stopped = AtomicBool::new(false);
             session.schedule_through(0.3, 0.3).expect("cover");
             let clock = past_the_cover(0.35);
-            let attempt =
-                session.evaluate_live_score_cancellable(&edit, false, reserve, &stopped, clock);
+            let attempt = session.evaluate_live_score_cancellable(
+                &edit,
+                Language::Strudel,
+                reserve,
+                &stopped,
+                clock,
+            );
             assert_eq!(attempt.expect("edit"), LiveScoreAttempt::Waiting);
             assert_eq!(session.active_source(), Some(source));
             session.cancel_plugin_hold();
-            session.reload_at(&edit, false, 0.4).expect("plugin edit");
+            session
+                .reload_at(&edit, Language::Strudel, 0.4)
+                .expect("plugin edit");
             session
                 .mark_audible_generation(session.generation())
                 .expect("retain the plugin edit");
             session
-                .reload_at(other, false, 0.45)
+                .reload_at(other, Language::Strudel, 0.45)
                 .expect("no plugin lane");
             session.schedule_through(0.45, 0.45).expect("cover");
             let rollback = session.rollback_to_previous_source_with_clock(past_the_cover(0.5));
@@ -1576,7 +1599,7 @@ mod tests {
                 .expect("retain playing source");
             session.set_plugin_document(2);
             session
-                .reload_at(other, false, 0.1)
+                .reload_at(other, Language::Strudel, 0.1)
                 .expect("no plugin lane");
             session.inject_panic_for_test(SessionPanicPoint::Query);
             let error = session
@@ -1591,7 +1614,7 @@ mod tests {
             session.set_plugin_document(2);
             session.inject_panic_for_test(SessionPanicPoint::Evaluation);
             let error = session
-                .reload_at(other, false, 0.7)
+                .reload_at(other, Language::Strudel, 0.7)
                 .expect_err("evaluation panics");
             assert_panic(error, "Evaluation");
             assert_eq!(session.active_source(), Some(source));
@@ -1627,7 +1650,7 @@ mod tests {
         let error = session
             .reload_at(
                 "pure('candidate').fmap(() => { throw new Error('boom'); })",
-                false,
+                Language::Strudel,
                 0.25,
             )
             .expect_err("the query-throwing candidate must be rejected");
@@ -1734,7 +1757,9 @@ mod tests {
             if covered {
                 session.schedule_through(0.0, 0.0).expect("the cover");
             }
-            session.reload_at(EDIT, false, 0.0).expect("the edit");
+            session
+                .reload_at(EDIT, Language::Strudel, 0.0)
+                .expect("the edit");
             let candidate = session.generation();
             let mut producer =
                 crate::LiveFileProducer::unwatched(Duration::from_millis(2)).expect("producer");
@@ -1812,7 +1837,9 @@ mod tests {
             let device = output.device();
             if pcm.len() / 2 == EDIT_FRAME {
                 let now = device.clock_seconds();
-                session.reload_at(kept, false, now).expect("the edit");
+                session
+                    .reload_at(kept, Language::Strudel, now)
+                    .expect("the edit");
                 producer.arm_replacement(original, session.generation());
             }
             producer
@@ -1983,7 +2010,7 @@ mod tests {
             .into_iter()
             .map(|hap| hap.value.show())
             .collect();
-        assert_eq!(values, ["bd", "sd"]);
+        assert_eq!(values, ["s:bd", "s:sd"]);
     }
 
     /// A deferred rollback retains its target for a later recovery attempt.

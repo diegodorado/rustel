@@ -4,6 +4,7 @@
     reason = "the skip notice names the missing library"
 )]
 
+use rustel_runtime::Language;
 use rustel_runtime::{QUERY_WORKER_STACK_BYTES, ScoreImportAccess, Session, SessionConfig};
 use std::sync::atomic::AtomicBool;
 
@@ -130,7 +131,7 @@ fn orchestra_replacements_are_transactional_and_survive_export_snapshots() {
             .expect("setup definition");
         let stopped = AtomicBool::new(false);
         session
-            .reload_at_cancellable(&source(0.05), false, 0.0, &stopped)
+            .reload_at_cancellable(&source(0.05), Language::Strudel, 0.0, &stopped)
             .expect("first score");
         let accepted = session.csound_snapshot();
         let first = audible(&mut session, 0.1);
@@ -140,7 +141,7 @@ fn orchestra_replacements_are_transactional_and_survive_export_snapshots() {
         ] {
             assert!(
                 session
-                    .reload_at_cancellable(rejected, false, 0.0, &stopped)
+                    .reload_at_cancellable(rejected, Language::Strudel, 0.0, &stopped)
                     .is_err()
             );
             assert_eq!(session.csound_snapshot(), accepted);
@@ -164,14 +165,14 @@ fn orchestra_replacements_are_transactional_and_survive_export_snapshots() {
             for control in [".gain('invalid')", ".csoundm(0)"] {
                 let rejected = format!("{}{control}", source(0.1));
                 let error = session
-                    .reload_at_cancellable(&rejected, false, 0.0, &stopped)
+                    .reload_at_cancellable(&rejected, Language::Strudel, 0.0, &stopped)
                     .expect_err("invalid Csound control");
                 assert!(error.to_string().contains("invalid audio control"));
                 assert_eq!(session.csound_snapshot(), snapshot);
                 assert_eq!(audible(&mut session, 0.1), first);
             }
             session
-                .reload_at_cancellable(&source(0.1), false, 0.0, &stopped)
+                .reload_at_cancellable(&source(0.1), Language::Strudel, 0.0, &stopped)
                 .expect("unconfirmed definition");
             assert_ne!(session.csound_snapshot(), snapshot);
         }
@@ -220,7 +221,7 @@ fn recorded_sets_keep_the_orchestra_of_each_accepted_save() {
         let directory = tempfile::tempdir().expect("render directory");
         let path = directory.path().join("set.wav");
         let report = session
-            .render_session(&saves, 0.0, Some(1.0), &path, false)
+            .render_session(&saves, Language::Strudel, 0.0, Some(1.0), &path, false)
             .expect("recorded set");
         assert!(report.failed_save.is_some());
         assert!(report.query_threw.is_none());

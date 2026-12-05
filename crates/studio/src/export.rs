@@ -28,6 +28,7 @@ use super::prebake::{self, PrebakeScope};
 use super::theme::Theme;
 use rustel_runtime::samples::{GlobalSource, SampleLibrary, ScoreSampleAccess};
 use rustel_runtime::{MP3_EXPORT, RenderFormat, Session, SessionConfig};
+use rustel_transpiler::Language;
 
 /// The ceiling a silence-ended export can run to.
 const UNTIL_SILENCE_CEILING_SECS: f64 = 600.0;
@@ -685,12 +686,13 @@ pub(super) fn session_config(
     config
 }
 
-/// What one bounce plays: the score's source, the flag that says how to
-/// read it, the two setup sources that run before it, and the sounds the
+/// What one bounce plays: the score's source, the language it is written
+/// in, the two setup sources that run before it, and the sounds the
 /// studio adds to the default library.
 pub struct ExportScore {
     pub source: String,
-    pub mini: bool,
+    /// The language of `source`, from its scene's file.
+    pub language: Language,
     pub prebakes: [String; 2],
     pub csound: rustel_runtime::CsoundSnapshot,
     pub samples: ExportSamples,
@@ -954,12 +956,9 @@ fn render(
         .merge(&score.csound)
         .map_err(|error| error.to_string())?;
     session.restore_csound_snapshot(&csound);
-    if score.mini {
-        session.evaluate_mini(&score.source)
-    } else {
-        session.evaluate(&score.source)
-    }
-    .map_err(|error| error.to_string())?;
+    session
+        .evaluate_as(&score.source, score.language)
+        .map_err(|error| error.to_string())?;
     if audio {
         let sounds = rustel_runtime::sounds::in_score(&score.source);
         session.prefetch_sounds(&sounds);
@@ -1474,11 +1473,11 @@ mod tests {
         [String::new(), String::new()]
     }
 
-    /// A score as written, with no setup and no mini dialect.
+    /// A Strudel score as written, with no setup.
     fn plain_score(source: &str) -> ExportScore {
         ExportScore {
             source: source.into(),
-            mini: false,
+            language: Default::default(),
             prebakes: no_prebakes(),
             csound: rustel_runtime::CsoundSnapshot::default(),
             samples: ExportSamples::default(),
@@ -2032,7 +2031,7 @@ mod tests {
                 "song".into(),
                 ExportScore {
                     source: "$: s('sine').gain(half())".into(),
-                    mini: false,
+                    language: Default::default(),
                     prebakes,
                     csound: rustel_runtime::CsoundSnapshot::default(),
                     samples: ExportSamples::default(),

@@ -49,7 +49,7 @@ use rustel_core::{Hap, Pattern, QueryArcOutcome, ScheduleHook, ScheduleHookKind,
 use rustel_fraction::Fraction;
 use rustel_jsruntime::{JsRuntime, ScoreEffects, Slot};
 use rustel_scheduler::{Clock, Scheduler, Transport, VirtualClock};
-use rustel_transpiler::TranspileOptions;
+use rustel_transpiler::{Language, TranspileOptions};
 
 use crate::hap_json::{
     BenchMetrics, OnsetEventJson, PlayReport, QueryReport, RenderReport, ValueJson, fraction_label,
@@ -456,8 +456,12 @@ enum EvaluatedScore {
         effects: ScoreEffects,
         settings: RuntimeSettings,
         csound: Option<crate::csound::Candidate>,
+        /// Strudel, Mondo or Tidal: all run as JavaScript.
+        language: Language,
     },
-    MiniFallback(Pattern),
+    /// A pattern built with no JavaScript: a mini-notation score, or the
+    /// silence of a score that names no pattern.
+    Native(Pattern, Language),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -506,7 +510,7 @@ pub enum EvaluateSource {
 struct AudibleSource {
     generation: u64,
     source: Arc<str>,
-    mini: bool,
+    language: Language,
     settings: RuntimeSettings,
     csound: crate::CsoundSnapshot,
     cps: f64,
@@ -956,7 +960,9 @@ pub struct Session {
     config: SessionConfig,
     /// The numbers each score text makes live: see `set_live_numbers`.
     live_numbers: live_numbers::LiveNumbers,
-    last_source: Option<Arc<str>>,
+    /// The text of the score in play and the language it was read in. A
+    /// replay of that text reads it so.
+    last_source: Option<(Arc<str>, Language)>,
     /// The score of this session plays through the plugins of a live
     /// output: see [`Self::attach_plugins`].
     #[cfg(feature = "vst")]
@@ -1689,7 +1695,7 @@ impl Session {
                 crate::vst::score_changed(
                     &plugins.chains,
                     &self.lanes,
-                    self.last_source.as_deref(),
+                    self.last_text(),
                     self.plugins_live(),
                 );
             }
@@ -1864,7 +1870,18 @@ impl Session {
     /// Exact source text that produced the active generation, when it came
     /// from a score evaluation rather than a directly installed Rust pattern.
     pub fn active_source(&self) -> Option<&str> {
-        self.last_source.as_deref()
+        self.last_text()
+    }
+
+    /// [`Self::active_source`] with the language it was evaluated in.
+    pub fn active_score(&self) -> Option<(&str, Language)> {
+        self.last_source
+            .as_ref()
+            .map(|(source, language)| (source.as_ref(), *language))
+    }
+
+    fn last_text(&self) -> Option<&str> {
+        self.last_source.as_ref().map(|(source, _)| source.as_ref())
     }
 
     /// Gives a live output the plugins of the process. From this call, the
@@ -2550,7 +2567,9 @@ pub(crate) mod tests {
             "test premise: prefetched past the takeover, got {}",
             session.scheduled_to_cycle()
         );
-        session.reload_at(new, false, 11.9).expect("the save");
+        session
+            .reload_at(new, Language::Strudel, 11.9)
+            .expect("the save");
         for step in 0..5 {
             let now = 11.9 + 0.1 * f64::from(step);
             for event in session
@@ -2863,7 +2882,7 @@ pub(crate) mod tests {
         let rewinding = session.generation();
         session.start_next_from_zero();
         session
-            .reload_at("s(\"heldsample*4\")", false, 0.0)
+            .reload_at("s(\"heldsample*4\")", Language::Strudel, 0.0)
             .expect("native sound replacement");
         let after = session.generation();
         producer.arm_replacement(rewinding, after);
@@ -3049,7 +3068,16 @@ pub(crate) mod tests {
         #[cfg(feature = "vst")]
         session.set_plugin_document(2);
         let generation_b = session
-            .reload_with_clock_cancellable(source_b, mini, transport.stopped_flag(), || now)
+            .reload_with_clock_cancellable(
+                source_b,
+                if mini {
+                    Language::Mini
+                } else {
+                    Language::Strudel
+                },
+                transport.stopped_flag(),
+                || now,
+            )
             .expect("B evaluates");
         producer.arm_replacement(generation_a, generation_b);
         let prefill = pump(&mut session, &mut producer, &output).expect("B prefill");
@@ -3060,12 +3088,17 @@ pub(crate) mod tests {
             copied_a.submitted_frames
         );
 
-        // The host is deliberately not invoked for B. C is valid native mini
-        // syntax, but its bare string haps cannot become scalar voice objects.
+        // The host is deliberately not invoked for B. C is a valid score,
+        // but its bare string haps cannot become scalar voice objects.
         #[cfg(feature = "vst")]
         session.set_plugin_document(3);
         let generation_c = session
-            .reload_with_clock_cancellable("c4*64", true, transport.stopped_flag(), || now)
+            .reload_with_clock_cancellable(
+                "\"c4*64\"",
+                Language::Strudel,
+                transport.stopped_flag(),
+                || now,
+            )
             .expect("C installs before conversion");
         assert!(generation_c > generation_b);
         producer.arm_replacement(generation_b, generation_c);

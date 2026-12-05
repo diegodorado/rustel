@@ -1913,9 +1913,13 @@ mod tests {
                             continue;
                         }
                     }
-                    if let Some(first) = rustel_runtime::lint::lint(example, false, Some(&library))
-                        .into_iter()
-                        .find(|found| found.level != rustel_runtime::lint::Level::Note)
+                    if let Some(first) = rustel_runtime::lint::lint(
+                        example,
+                        rustel_transpiler::Language::Strudel,
+                        Some(&library),
+                    )
+                    .into_iter()
+                    .find(|found| found.level != rustel_runtime::lint::Level::Note)
                     {
                         broken.push(format!(
                             "{}: {:?} {} - in {example:?}",

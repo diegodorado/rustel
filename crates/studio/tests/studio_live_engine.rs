@@ -3,6 +3,7 @@
 //! allocator must be the process allocator, which only a binary can
 //! install - hence an integration test rather than a unit test.
 
+use rustel_transpiler::Language;
 use std::sync::mpsc::TryRecvError;
 use std::time::{Duration, Instant};
 
@@ -231,7 +232,7 @@ fn a_forced_unknown_sound_never_stops_the_set() {
     };
     let mut engine = StudioEngine::new(config).expect("engine");
     engine
-        .evaluate_and_start("setCps(2); note('c4').fast(8)", false)
+        .evaluate_and_start("setCps(2); note('c4').fast(8)", Language::Strudel)
         .expect("a playing score");
     let mut accepted_before = 0usize;
     let started = Instant::now();
@@ -246,7 +247,7 @@ fn a_forced_unknown_sound_never_stops_the_set() {
     // The check is the studio's; the engine sees the score the reader
     // forced through. Its JavaScript is fine; every sound is unknown.
     engine
-        .evaluate("setCps(2); s(\"sdb\").seg(8)", false)
+        .evaluate("setCps(2); s(\"sdb\").seg(8)", Language::Strudel)
         .expect("an unknown sound is not a JavaScript error");
     let mut accepted_after = 0usize;
     let mut errors = Vec::new();
@@ -294,7 +295,7 @@ fn the_audition_slot_carries_none_of_the_score() {
     };
     let mut engine = StudioEngine::new(config).expect("engine");
     engine
-        .evaluate_and_start("setCps(2); note('c4').fast(8).gain(1)", false)
+        .evaluate_and_start("setCps(2); note('c4').fast(8).gain(1)", Language::Strudel)
         .expect("a playing score");
     let mut master_peak = 0.0f32;
     let mut audition_peak = 0.0f32;
@@ -367,7 +368,7 @@ fn the_painters_are_told_what_is_coming_beyond_the_audio_horizon() {
     };
     let mut engine = StudioEngine::new(config).expect("engine");
     engine
-        .evaluate_and_start("$: note(\"c4*8\")._pianoroll()", false)
+        .evaluate_and_start("$: note(\"c4*8\")._pianoroll()", Language::Strudel)
         .expect("a playing score");
     // (preview_from_cycle, device_time, generation, traces)
     let mut previews = Vec::new();
@@ -433,7 +434,7 @@ fn the_painters_are_told_what_is_coming_beyond_the_audio_horizon() {
     // A new score: the next previews are its, never the old one's.
     let old = audible;
     engine
-        .evaluate("$: note(\"e4*8\")._pianoroll()", false)
+        .evaluate("$: note(\"e4*8\")._pianoroll()", Language::Strudel)
         .expect("the new score");
     let mut later = Vec::new();
     let mut audible = old;
@@ -481,7 +482,7 @@ fn a_burst_of_slider_moves_makes_a_couple_of_flips_not_thirty() {
     engine
         .evaluate_and_start(
             "setCps(2); note(\"c4*8\").gain(slider(0.5, 0, 1, 0.01))",
-            false,
+            Language::Strudel,
         )
         .expect("a playing score");
     let mut slider_id = None;
@@ -545,7 +546,7 @@ fn a_direct_slider_after_pitch_transforms_updates_sustained_audio_before_the_nex
     })
     .expect("engine");
     engine
-        .evaluate_and_start(score, false)
+        .evaluate_and_start(score, Language::Strudel)
         .expect("sustained score");
     let master = engine.master_bus();
     let mut slider_id = None;
@@ -644,7 +645,7 @@ fn a_live_note_plays_through_its_plugin() {
         format!("note('c3').s('sine').vst('rustel fixture', {{ gain: {gain} }}).fast(8)")
     };
     engine
-        .evaluate_and_start(&score(1), false)
+        .evaluate_and_start(&score(1), Language::Strudel)
         .expect("score with a plugin");
     let master = engine.master_bus();
     let until = |engine: &mut StudioEngine, what: &str, reached: fn(f32) -> bool| {
@@ -661,14 +662,18 @@ fn a_live_note_plays_through_its_plugin() {
         }
     };
     until(&mut engine, "the set did not sound", |peak| peak > 0.05);
-    engine.evaluate(&score(0), false).expect("gain 0");
+    engine
+        .evaluate(&score(0), Language::Strudel)
+        .expect("gain 0");
     until(&mut engine, "the notes did not reach the plugin", |peak| {
         peak == 0.0
     });
     // The copy runs on any thread, so the output started its workers.
     let report = engine.device_report().expect("the output");
     assert_eq!(report.plugin_workers, 2);
-    engine.evaluate(&score(1), false).expect("gain 1");
+    engine
+        .evaluate(&score(1), Language::Strudel)
+        .expect("gain 1");
     until(
         &mut engine,
         "the plugin did not take the new gain",
@@ -699,7 +704,7 @@ fn a_live_note_plays_through_its_plugin() {
         assert_eq!(fixture().latency, Some(latency), "no restart read it");
     };
     engine
-        .evaluate(&delayed("0.25", "fast(8)"), false)
+        .evaluate(&delayed("0.25", "fast(8)"), Language::Strudel)
         .expect("a delay of 0.25");
     latency_reads(&mut engine, 1024);
     until(&mut engine, "the dense set did not sound again", |peak| {
@@ -723,7 +728,7 @@ fn a_live_note_plays_through_its_plugin() {
             tick_for(engine, Duration::from_millis(3), &mut || {});
         }
         engine
-            .evaluate(score, false)
+            .evaluate(score, Language::Strudel)
             .expect("an edit late in a note");
     };
     // The note sounds for its whole length, so the output finds no quiet
@@ -805,7 +810,7 @@ fn a_live_note_plays_through_its_plugin() {
     let report = engine.device_report().expect("the parked output");
     assert!(!report.restarts_waiting, "the copy is not in its slot");
     engine
-        .evaluate_and_start(&delayed("0.75", "slow(2)"), false)
+        .evaluate_and_start(&delayed("0.75", "slow(2)"), Language::Strudel)
         .expect("a start");
     until(&mut engine, "the start did not sound", |peak| peak > 0.05);
     let after = engine.device_report().expect("the output");
@@ -839,13 +844,15 @@ fn a_live_note_plays_through_its_plugin() {
         std::thread::sleep(Duration::from_millis(3));
     }
     engine
-        .evaluate_and_start(&delayed("1", "fast(8)"), false)
+        .evaluate_and_start(&delayed("1", "fast(8)"), Language::Strudel)
         .expect("a start");
     until(&mut engine, "the start did not sound", |peak| peak > 0.05);
     // The notes of the gain alone bring the delay back to 0, and the copy
     // restarts once more. So the parts after this one start from a copy
     // with no latency and no restart in flight.
-    engine.evaluate(&score(1), false).expect("gain 1");
+    engine
+        .evaluate(&score(1), Language::Strudel)
+        .expect("gain 1");
     let settled = |engine: &StudioEngine| {
         let waiting = engine
             .device_report()
@@ -864,13 +871,13 @@ fn a_live_note_plays_through_its_plugin() {
     // The plugin is loaded, so the check of a score names a key that is no
     // parameter of the plugin. Studio refuses such an update.
     let wrong = "note('c3').s('sine').vst('rustel fixture', { gian: 1, gain: 0 }).fast(8)";
-    let marks = rustel_runtime::lint::lint(wrong, false, None);
+    let marks = rustel_runtime::lint::lint(wrong, Language::Strudel, None);
     let messages: Vec<&str> = marks.iter().map(|mark| mark.message.as_str()).collect();
     assert_eq!(
         messages,
         ["Rustel Fixture has no parameter \"gian\" - did you mean \"gain\"?"]
     );
-    assert!(rustel_runtime::lint::rejection(wrong, false, None).is_some());
+    assert!(rustel_runtime::lint::rejection(wrong, Language::Strudel, None).is_some());
 
     // A preset name no file of the plugin has is a value error the same
     // way: Studio refuses the update and marks the name in the score. The
@@ -893,7 +900,7 @@ fn a_live_note_plays_through_its_plugin() {
         Some(vec!["Dark Bass".to_owned()])
     );
     let wrong_preset = "note('c3').s('sine').vst('rustel fixture', { preset: 'Dark Bss' }).fast(8)";
-    let marks = rustel_runtime::lint::lint(wrong_preset, false, None);
+    let marks = rustel_runtime::lint::lint(wrong_preset, Language::Strudel, None);
     let messages: Vec<&str> = marks.iter().map(|mark| mark.message.as_str()).collect();
     assert_eq!(
         messages,
@@ -904,11 +911,11 @@ fn a_live_note_plays_through_its_plugin() {
         "Dark Bss",
         "the mark sits on the name, between its quotes"
     );
-    assert!(rustel_runtime::lint::rejection(wrong_preset, false, None).is_some());
+    assert!(rustel_runtime::lint::rejection(wrong_preset, Language::Strudel, None).is_some());
     let right_preset =
         "note('c3').s('sine').vst('rustel fixture', { preset: 'dark bass' }).fast(8)";
-    assert!(rustel_runtime::lint::lint(right_preset, false, None).is_empty());
-    assert!(rustel_runtime::lint::rejection(right_preset, false, None).is_none());
+    assert!(rustel_runtime::lint::lint(right_preset, Language::Strudel, None).is_empty());
+    assert!(rustel_runtime::lint::rejection(right_preset, Language::Strudel, None).is_none());
 
     // The engine refuses no edit for a plugin problem, and gives each
     // problem as one warning. `reached` ends the wait.
@@ -945,7 +952,9 @@ fn a_live_note_plays_through_its_plugin() {
     };
     // The note drops the value of the wrong key alone. The plugin stays, so
     // the set is silent at gain 0.
-    engine.evaluate(wrong, false).expect("a wrong key");
+    engine
+        .evaluate(wrong, Language::Strudel)
+        .expect("a wrong key");
     assert_eq!(
         warnings(&mut engine, "the note lost its plugin", |peak| peak == 0.0),
         ["vst value skipped: Rustel Fixture has no parameter with the name 'gian'"]
@@ -954,7 +963,9 @@ fn a_live_note_plays_through_its_plugin() {
     // wrong preset.
     let muted = "$: note('c3').s('sine').vst('rustel fixture', { gain: 0 }).fast(8)\n\
                  _$: note('c3').s('sine').vst('rustel fixture', { preset: 'no such preset' })";
-    engine.evaluate(muted, false).expect("a wrong preset");
+    engine
+        .evaluate(muted, Language::Strudel)
+        .expect("a wrong preset");
     assert_eq!(
         warnings(&mut engine, "the muted lane sounds", |peak| peak == 0.0),
         ["vst skipped: Rustel Fixture has no preset with the name 'no such preset'"]
@@ -963,14 +974,14 @@ fn a_live_note_plays_through_its_plugin() {
     // above the limit of the output, so the score before plays on.
     let refused = "note('c3').s('sine').freq(90000).vst('rustel fixture', { gane: 1 }).fast(8)";
     engine
-        .evaluate(refused, false)
+        .evaluate(refused, Language::Strudel)
         .expect_err("a frequency above the limit");
     let said = warnings(&mut engine, "the refused edit sounds", |peak| peak == 0.0);
     assert!(said.iter().all(|line| !line.contains("gane")), "{said:?}");
     // A wrong plugin name: the notes play with no plugin.
     let missing = "note('c3').s('sine').vst('no such plugin').fast(8)";
     engine
-        .evaluate(missing, false)
+        .evaluate(missing, Language::Strudel)
         .expect("a wrong plugin name");
     let mut said = warnings(&mut engine, "the edit did not land", |peak| peak > 0.05);
     said.extend(warnings(&mut engine, "the set went silent", |peak| {
@@ -1019,21 +1030,25 @@ fn a_live_note_plays_through_its_plugin() {
         });
         assert_eq!(fixture().running, 1, "the faulted copy did not end");
     };
-    engine.evaluate(broken, false).expect("a fault");
+    engine.evaluate(broken, Language::Strudel).expect("a fault");
     assert_eq!(faulted(&mut engine), fault_lines);
-    engine.evaluate(&score(1), false).expect("no fault");
+    engine
+        .evaluate(&score(1), Language::Strudel)
+        .expect("no fault");
     until(&mut engine, "the new copy did not take over", |peak| {
         peak > 0.05
     });
     one_copy(&mut engine);
-    engine.evaluate(broken, false).expect("a fault again");
+    engine
+        .evaluate(broken, Language::Strudel)
+        .expect("a fault again");
     assert_eq!(faulted(&mut engine), fault_lines);
     // A start in the wait mode, on the output a Stop keeps open, holds
     // while the new copy builds.
     engine.stop(Duration::from_millis(200)).expect("stop");
     master.set_load_mode(LoadMode::Wait);
     engine
-        .evaluate_and_start(&score(1), false)
+        .evaluate_and_start(&score(1), Language::Strudel)
         .expect("a start");
     let cue = engine.snapshot().loading;
     assert!(
@@ -1044,13 +1059,13 @@ fn a_live_note_plays_through_its_plugin() {
     one_copy(&mut engine);
     // A start in the async mode gives the faulted copy a new copy too.
     engine
-        .evaluate(broken, false)
+        .evaluate(broken, Language::Strudel)
         .expect("a fault before a start");
     assert_eq!(faulted(&mut engine), fault_lines);
     engine.stop(Duration::from_millis(200)).expect("stop");
     master.set_load_mode(LoadMode::Async);
     engine
-        .evaluate_and_start(&score(1), false)
+        .evaluate_and_start(&score(1), Language::Strudel)
         .expect("an async start");
     until(&mut engine, "the async start did not sound", |peak| {
         peak > 0.05
@@ -1094,7 +1109,7 @@ fn a_live_note_plays_through_its_plugin() {
         for (gain, at_once) in [("slider(1)", true), ("slider(1).mul(1)", false)] {
             let score = format!("note('c3').s('sine').vst('rustel fixture', {{ gain: {gain} }})");
             engine
-                .evaluate_and_start(&score, false)
+                .evaluate_and_start(&score, Language::Strudel)
                 .expect("a long note");
             // The layout names the slider, and the note sounds.
             let (mut slider, mut peak) = (None, 0.0_f32);
@@ -1186,7 +1201,9 @@ fn a_live_note_plays_through_its_plugin() {
     // A start of `score`, and its turns until a note sounds. Gives the
     // first slider of its layout.
     let start = |engine: &mut StudioEngine, score: &str| {
-        engine.evaluate_and_start(score, false).expect("a start");
+        engine
+            .evaluate_and_start(score, Language::Strudel)
+            .expect("a start");
         master.take_levels();
         let (mut slider, mut peak, started) = (None, 0.0_f32, Instant::now());
         while peak <= 0.05 {
@@ -1299,22 +1316,29 @@ fn a_wait_start_and_a_wait_edit_play_no_note_before_their_plugin() {
         master.set_load_mode(mode);
         if play != Play::Start {
             engine
-                .evaluate_and_start("silence", false)
+                .evaluate_and_start("silence", Language::Strudel)
                 .expect("a start");
             tick_for(&mut engine, Duration::from_millis(300), &mut || {});
         }
         let mut countdown = None;
         let held = match play {
             Play::Start => {
-                engine.evaluate_and_start(score, false).expect("a start");
+                engine
+                    .evaluate_and_start(score, Language::Strudel)
+                    .expect("a start");
                 let cue = engine.snapshot().loading;
                 cue.is_some_and(|cue| cue.waiting && cue.plugins == 1)
             }
-            Play::Edit => engine.evaluate(score, false).expect("an edit").held,
+            Play::Edit => {
+                engine
+                    .evaluate(score, Language::Strudel)
+                    .expect("an edit")
+                    .held
+            }
             // The countdown builds the copy.
             Play::Launch(unit) => {
                 let armed = engine
-                    .arm_launch(score, false, unit, false)
+                    .arm_launch(score, Language::Strudel, unit, false)
                     .expect("a launch");
                 let snapshot = engine.snapshot();
                 countdown = snapshot.launch;
@@ -1383,7 +1407,9 @@ fn a_wait_start_and_a_wait_edit_play_no_note_before_their_plugin() {
             let plugins = rustel_runtime::vst::host().plugins();
             plugins.iter().map(|plugin| plugin.running).sum()
         };
-        engine.evaluate_and_start(score, false).expect("a start");
+        engine
+            .evaluate_and_start(score, Language::Strudel)
+            .expect("a start");
         let started = Instant::now();
         while !rustel_runtime::vst::engine_holds_unkept(&[]) {
             assert!(
@@ -1400,7 +1426,9 @@ fn a_wait_start_and_a_wait_edit_play_no_note_before_their_plugin() {
         // in time, so a slow machine needs the full stop time.
         let _ = engine.stop(engine.stop_timeout());
         engine.set_output_device("silent").expect("a new output");
-        engine.evaluate_and_start(score, false).expect("a start");
+        engine
+            .evaluate_and_start(score, Language::Strudel)
+            .expect("a start");
         let mut peak = 0.0_f32;
         master.take_levels();
         tick_for(&mut engine, Duration::from_millis(1_200), &mut || {
@@ -1501,7 +1529,7 @@ fn a_removed_lane_unloads_its_plugin_while_the_score_plays() {
         ..LiveMaterial::default()
     });
     engine
-        .evaluate_and_start(with_plugin, false)
+        .evaluate_and_start(with_plugin, Language::Strudel)
         .expect("a start");
     let started = Instant::now();
     while !vst::engine_holds_unkept(&[]) {
@@ -1511,7 +1539,9 @@ fn a_removed_lane_unloads_its_plugin_while_the_score_plays() {
         );
         tick_for(&mut engine, Duration::from_millis(50), &mut || {});
     }
-    engine.evaluate(without, false).expect("the edit");
+    engine
+        .evaluate(without, Language::Strudel)
+        .expect("the edit");
     engine.set_live_material(&LiveMaterial {
         pinned: vec![without.into()],
         ..LiveMaterial::default()
@@ -1582,7 +1612,9 @@ fn the_idle_sweep_unloads_a_plugin_no_tab_names() {
             pinned: vec![score.into()],
             ..LiveMaterial::default()
         });
-        engine.evaluate_and_start(score, false).expect("a start");
+        engine
+            .evaluate_and_start(score, Language::Strudel)
+            .expect("a start");
         // With no name to keep, true while an output holds a copy.
         let started = Instant::now();
         while !vst::engine_holds_unkept(&[]) {
@@ -1642,7 +1674,7 @@ fn the_idle_sweep_unloads_a_plugin_no_tab_names() {
         ..LiveMaterial::default()
     });
     engine
-        .evaluate_and_start(with_plugin, false)
+        .evaluate_and_start(with_plugin, Language::Strudel)
         .expect("a start");
     // A built copy is not in the output yet: wait until the output holds it.
     let started = Instant::now();
@@ -1683,7 +1715,7 @@ fn the_idle_sweep_unloads_a_plugin_no_tab_names() {
     // Then the score names the plugin again.
     for score in [no_plugin, with_plugin] {
         engine
-            .evaluate_and_start(score, false)
+            .evaluate_and_start(score, Language::Strudel)
             .expect("a start in Piano mode");
         tick_for(&mut engine, Duration::from_millis(200), &mut || {});
         engine.request_stop();
@@ -1712,7 +1744,7 @@ fn the_idle_sweep_unloads_a_plugin_no_tab_names() {
     // it.
     engine.prepare_piano().expect("the keyboard output");
     engine
-        .evaluate_and_start(no_plugin, false)
+        .evaluate_and_start(no_plugin, Language::Strudel)
         .expect("a start in Piano mode");
     tick_for(&mut engine, Duration::from_millis(200), &mut || {});
     engine.request_stop();
@@ -1756,7 +1788,9 @@ fn the_idle_sweep_unloads_a_plugin_no_tab_names() {
     // variable now.
     unsafe { std::env::set_var(rustel_vst3_fixture::PROCESS_MARK_ENV, &ends) };
     engine.set_live_material(&material(0));
-    engine.evaluate_and_start(muted, false).expect("a start");
+    engine
+        .evaluate_and_start(muted, Language::Strudel)
+        .expect("a start");
     let copies = || -> usize {
         let plugins = vst::host().plugins();
         plugins.iter().map(|plugin| plugin.running).sum()
@@ -1823,7 +1857,9 @@ fn the_idle_sweep_unloads_a_plugin_no_tab_names() {
     master.set_load_mode(LoadMode::Async);
     let play_until = |engine: &mut StudioEngine, document: u64, text: &str, count: usize| {
         engine.mark_next_install_document(document);
-        engine.evaluate_and_start(text, false).expect("a score");
+        engine
+            .evaluate_and_start(text, Language::Strudel)
+            .expect("a score");
         let started = Instant::now();
         loop {
             let mut peak = 0.0_f32;
@@ -1899,7 +1935,7 @@ fn the_idle_sweep_unloads_a_plugin_no_tab_names() {
     let ended = end_marks();
     engine.mark_next_install_document(10);
     engine
-        .evaluate("$: note('c5').s('sine').gain(0)", false)
+        .evaluate("$: note('c5').s('sine').gain(0)", Language::Strudel)
         .expect("scene 10");
     engine.set_live_material(&shared(&[0, 6, 8, 7, 9]));
     let started = Instant::now();
@@ -2020,7 +2056,9 @@ fn a_plugin_lane_keeps_its_copy_through_edits_above_and_gives_it_back_at_its_end
     // dry at once.
     master.set_load_mode(LoadMode::Async);
     let lane = "$: note('c3').s('sine').vst('rustel fixture', { gain: 0 }).fast(8)";
-    engine.evaluate_and_start(lane, false).expect("a start");
+    engine
+        .evaluate_and_start(lane, Language::Strudel)
+        .expect("a start");
     let copies = || -> usize {
         let plugins = vst::host().plugins();
         plugins.iter().map(|plugin| plugin.running).sum()
@@ -2053,7 +2091,7 @@ fn a_plugin_lane_keeps_its_copy_through_edits_above_and_gives_it_back_at_its_end
         &above, &muted, lane, &both, &named, &off, &named, &bare, &labeled,
     ];
     for edit in edits {
-        engine.evaluate(edit, false).expect("an edit");
+        engine.evaluate(edit, Language::Strudel).expect("an edit");
         assert_eq!(peak_of(&mut engine, 800), 0.0, "a dry note after: {edit}");
         assert_eq!(copies(), 1, "{edit}");
     }
@@ -2061,7 +2099,9 @@ fn a_plugin_lane_keeps_its_copy_through_edits_above_and_gives_it_back_at_its_end
     // the mute builds nothing.
     let hidden =
         format!("{labeled}\n_$: note('e3').s('sine').vst('rustel fixture', {{ gain: 0 }}).fast(8)");
-    engine.evaluate(&hidden, false).expect("a muted lane");
+    engine
+        .evaluate(&hidden, Language::Strudel)
+        .expect("a muted lane");
     let started = Instant::now();
     while copies() != 2 {
         assert_eq!(peak_of(&mut engine, 300), 0.0, "a dry muted note");
@@ -2071,7 +2111,9 @@ fn a_plugin_lane_keeps_its_copy_through_edits_above_and_gives_it_back_at_its_end
         );
     }
     let open = hidden.replace("_$:", "$:");
-    engine.evaluate(&open, false).expect("the end of the mute");
+    engine
+        .evaluate(&open, Language::Strudel)
+        .expect("the end of the mute");
     assert_eq!(peak_of(&mut engine, 800), 0.0, "a dry note after the mute");
     assert_eq!(copies(), 2, "the end of the mute built a copy");
     // A new buffer size closes the output while the lanes play. Each copy
@@ -2094,7 +2136,9 @@ fn a_plugin_lane_keeps_its_copy_through_edits_above_and_gives_it_back_at_its_end
     let first = engine.snapshot().cycle.floor() as u64 + 6;
     let third = "$: note('g3').s('sine').vst('rustel fixture', { gain: 0 })";
     let later = format!("setCps(2)\n{open}\n{third}.mask(\"<0!{first} 1!64>\")");
-    engine.evaluate(&later, false).expect("a later lane");
+    engine
+        .evaluate(&later, Language::Strudel)
+        .expect("a later lane");
     while copies() != 3 {
         assert_eq!(peak_of(&mut engine, 50), 0.0, "a dry note");
         let cycle = engine.snapshot().cycle;
@@ -2112,7 +2156,7 @@ fn a_plugin_lane_keeps_its_copy_through_edits_above_and_gives_it_back_at_its_end
     // The plugin lanes leave the score: their copies end after the tail.
     let leave = |engine: &mut StudioEngine| {
         engine
-            .evaluate("$: note('c5').s('sine').gain(0)", false)
+            .evaluate("$: note('c5').s('sine').gain(0)", Language::Strudel)
             .expect("a score with no plugin");
         let started = Instant::now();
         while copies() > 0 {
@@ -2171,7 +2215,10 @@ fn a_plugin_lane_keeps_its_copy_through_edits_above_and_gives_it_back_at_its_end
     };
     // Plays an edit until it lands. True when it held for a copy.
     let land = |engine: &mut StudioEngine, edit: &str| {
-        let held = engine.evaluate(edit, false).expect("an edit").held;
+        let held = engine
+            .evaluate(edit, Language::Strudel)
+            .expect("an edit")
+            .held;
         let landed =
             |engine: &mut StudioEngine| matches!(engine.take_launch_outcome(), Some(Ok(_)));
         let started = Instant::now();
@@ -2248,7 +2295,7 @@ fn a_plugin_lane_keeps_its_copy_through_edits_above_and_gives_it_back_at_its_end
     }
     engine.set_output_device("silent").expect("a new output");
     engine
-        .evaluate_and_start(&lane("A"), false)
+        .evaluate_and_start(&lane("A"), Language::Strudel)
         .expect("a start");
     assert!(!dry(&mut engine, 1_200), "a dry note of the start");
     // The copies of those builds end with their chains.
@@ -2323,7 +2370,9 @@ fn a_plugin_lane_keeps_its_copy_through_edits_above_and_gives_it_back_at_its_end
     let tones = tones.join("\n");
     for mode in [LoadMode::Wait, LoadMode::Async] {
         master.set_load_mode(mode);
-        engine.evaluate(&tones, false).expect("4 tone lanes");
+        engine
+            .evaluate(&tones, Language::Strudel)
+            .expect("4 tone lanes");
         let started = Instant::now();
         while copies() != 4 || peak_of(&mut engine, 300) < 0.05 {
             assert!(
@@ -2374,7 +2423,9 @@ fn a_plugin_lane_keeps_its_copy_through_edits_above_and_gives_it_back_at_its_end
     // SAFETY: as above.
     unsafe { std::env::set_var(rustel_vst3_fixture::PROCESS_MARK_ENV, &ends) };
     engine.mark_next_install_document(1);
-    engine.evaluate_and_start(a, false).expect("a start");
+    engine
+        .evaluate_and_start(a, Language::Strudel)
+        .expect("a start");
     let started = Instant::now();
     while peak_of(&mut engine, 300) > 0.0 || copies() != 1 {
         assert!(
@@ -2388,7 +2439,7 @@ fn a_plugin_lane_keeps_its_copy_through_edits_above_and_gives_it_back_at_its_end
     // previewed under the scene play no dry note, and build and end nothing.
     let play = |engine: &mut StudioEngine, document: u64, text: &str, window: u64| {
         engine.mark_next_install_document(document);
-        engine.evaluate(text, false).expect("a scene");
+        engine.evaluate(text, Language::Strudel).expect("a scene");
         assert_eq!(peak_of(engine, window), 0.0, "a dry note: {text}");
         assert_eq!(copies(), 1, "{text}");
     };
@@ -2431,11 +2482,15 @@ fn a_plugin_lane_keeps_its_copy_through_edits_above_and_gives_it_back_at_its_end
     assert_eq!((copies(), lines()), (2, ended), "the sweep");
     // A start of scene 1 and a launch of scene 2 build nothing.
     engine.mark_next_install_document(1);
-    engine.evaluate_and_start(a, false).expect("a start");
+    engine
+        .evaluate_and_start(a, Language::Strudel)
+        .expect("a start");
     assert_eq!(peak_of(&mut engine, 1_200), 0.0, "a dry note of the start");
     assert_eq!(copies(), 2, "the start of scene 1");
     engine.mark_next_install_document(2);
-    engine.arm_launch(&c, false, 1.0, false).expect("a launch");
+    engine
+        .arm_launch(&c, Language::Strudel, 1.0, false)
+        .expect("a launch");
     let started = Instant::now();
     while !matches!(engine.take_launch_outcome(), Some(Ok(_))) {
         assert_eq!(
@@ -2463,7 +2518,9 @@ fn a_plugin_lane_keeps_its_copy_through_edits_above_and_gives_it_back_at_its_end
     let _ = engine.stop(engine.stop_timeout());
     vst::host().wait_idle();
     assert_eq!((copies(), lines()), (2, ended), "the take");
-    engine.evaluate_and_start(&c, false).expect("a start");
+    engine
+        .evaluate_and_start(&c, Language::Strudel)
+        .expect("a start");
     assert_eq!(
         peak_of(&mut engine, 1_200),
         0.0,
@@ -2486,14 +2543,16 @@ fn a_plugin_lane_keeps_its_copy_through_edits_above_and_gives_it_back_at_its_end
     // takes its place before it plays. Scene 3 rests with that copy: after
     // 8 s of play of scene 4, its return builds nothing and ends nothing.
     engine.mark_next_install_document(3);
-    engine.evaluate_and_start(a, false).expect("a start");
+    engine
+        .evaluate_and_start(a, Language::Strudel)
+        .expect("a start");
     let cue = engine.snapshot().loading;
     assert!(
         cue.is_some_and(|cue| cue.waiting && cue.plugins == 1),
         "the start waits for the copy of A"
     );
     engine.mark_next_install_document(4);
-    engine.evaluate(b, false).expect("scene 4");
+    engine.evaluate(b, Language::Strudel).expect("scene 4");
     vst::host().wait_idle();
     let ended = lines();
     peak_of(&mut engine, 8_000);
@@ -2579,7 +2638,7 @@ fn a_chord_preview_sounds_its_notes_together_and_stops_together() {
     };
     let mut engine = StudioEngine::new(config).expect("engine");
     engine
-        .evaluate_and_start("silence", false)
+        .evaluate_and_start("silence", Language::Strudel)
         .expect("something to preview through");
 
     // Nothing previewed: the slot is silent and no voice is held.
@@ -2790,7 +2849,9 @@ impl FromStopped {
 
 /// Start `score` on a stopped studio, play a little over a cycle and stop.
 fn play_a_cycle_from_stopped(engine: &mut StudioEngine, score: &str) -> FromStopped {
-    engine.evaluate_and_start(score, false).expect("a start");
+    engine
+        .evaluate_and_start(score, Language::Strudel)
+        .expect("a start");
     let mut first_onset = None;
     let mut still_loading = Vec::new();
     let mut note = |update: &StudioUpdate| {
@@ -2913,7 +2974,7 @@ fn a_score_played_again_after_stop_keeps_what_it_played() {
     );
 
     engine
-        .evaluate_and_start("setcps(1); s(\"sine\")", false)
+        .evaluate_and_start("setcps(1); s(\"sine\")", Language::Strudel)
         .expect("a different score");
     engine.tick(accepted_update).expect("its first turn");
     assert_eq!(decoded_bytes(&mut engine), 0, "a different score playing");
@@ -2933,12 +2994,12 @@ fn refuse_a_save_mid_set(
     tick: &mut dyn FnMut(&mut StudioEngine, Duration),
 ) -> Instant {
     engine
-        .evaluate_and_start(score, false)
+        .evaluate_and_start(score, Language::Strudel)
         .expect("a playing score");
     tick(engine, Duration::from_millis(2_500));
     let refused_at = Instant::now();
     let error = engine
-        .evaluate("note(", false)
+        .evaluate("note(", Language::Strudel)
         .expect_err("the broken score is refused");
     assert_eq!(error.kind(), "evaluation");
     tick(engine, Duration::from_millis(2_600));
@@ -2987,12 +3048,12 @@ fn launch_a_rewind_mid_set(
     tick: &mut dyn FnMut(&mut StudioEngine, Duration),
 ) -> f64 {
     engine
-        .evaluate_and_start(score, false)
+        .evaluate_and_start(score, Language::Strudel)
         .expect("a playing score");
     tick(engine, Duration::from_millis(2_000));
     let armed_at = unix_now();
     let info = engine
-        .arm_launch(launched, false, 1.0, true)
+        .arm_launch(launched, Language::Strudel, 1.0, true)
         .expect("the launch arms")
         .expect("a countdown");
     assert!(
@@ -3149,7 +3210,7 @@ fn a_dirt_score_reaches_the_port_ahead_of_its_timetags() {
     engine
         .evaluate_and_start(
             &format!("note(\"c3 e3\").s(\"sawtooth\").osc({port})"),
-            false,
+            Language::Strudel,
         )
         .expect("a playing score");
 
@@ -3241,7 +3302,7 @@ fn a_midi_score_reaches_its_port_with_notes_on_and_off() {
     engine
         .evaluate_and_start(
             "setCps(1); note(\"c3 e3\").s(\"sawtooth\").midi('capture')",
-            false,
+            Language::Strudel,
         )
         .expect("a playing score");
     tick_for(&mut engine, Duration::from_millis(2_500), &mut || {});
@@ -3352,7 +3413,10 @@ fn a_successful_edit_puts_no_old_generation_osc_past_its_takeover() {
     let mut engine = silent_engine();
     let mut bundles: Vec<(f64, f64, f64)> = Vec::new();
     engine
-        .evaluate_and_start(&eight_a_cycle(LOW, &format!("osc({port})")), false)
+        .evaluate_and_start(
+            &eight_a_cycle(LOW, &format!("osc({port})")),
+            Language::Strudel,
+        )
         .expect("a playing score");
     tick_for(&mut engine, Duration::from_millis(2_500), &mut || {
         drain_osc(&listener, &mut bundles)
@@ -3360,7 +3424,10 @@ fn a_successful_edit_puts_no_old_generation_osc_past_its_takeover() {
     drain_osc(&listener, &mut bundles);
     let edited_at = unix_now();
     engine
-        .evaluate(&eight_a_cycle(HIGH, &format!("osc({port})")), false)
+        .evaluate(
+            &eight_a_cycle(HIGH, &format!("osc({port})")),
+            Language::Strudel,
+        )
         .expect("the edit installs");
     tick_for(&mut engine, Duration::from_millis(2_000), &mut || {
         drain_osc(&listener, &mut bundles)
@@ -3418,7 +3485,7 @@ fn a_serial_port_that_is_not_there_is_reported_and_the_set_plays_on() {
     engine
         .evaluate_and_start(
             "setCps(1); note(\"60 64\").s(\"sawtooth\").serial(115200, true, false, '/dev/rustel-no-such-port')",
-            false,
+            Language::Strudel,
         )
         .expect("a playing score");
     let mut reports = Vec::new();
@@ -3527,7 +3594,7 @@ fn a_restart_during_a_slow_serial_open_adopts_it_rather_than_opening_again() {
     let second = "setCps(2); note(\"72 76\").s(\"sawtooth\").serial(115200, false, false, 'rustel-slow-port')";
 
     engine
-        .evaluate_and_start(first, false)
+        .evaluate_and_start(first, Language::Strudel)
         .expect("a playing score");
     tick_serial_for(
         &mut engine,
@@ -3546,7 +3613,7 @@ fn a_restart_during_a_slow_serial_open_adopts_it_rather_than_opening_again() {
     engine.stop(timeout);
 
     engine
-        .evaluate_and_start(second, false)
+        .evaluate_and_start(second, Language::Strudel)
         .expect("the restart");
     // Long enough for the restarted set to strike the port several times.
     tick_serial_for(
@@ -3601,7 +3668,7 @@ fn a_restart_during_a_failing_serial_open_tries_the_port_again() {
         "setCps(2); note(\"60 64\").s(\"sawtooth\").serial(115200, false, false, 'rustel-bt-port')";
 
     engine
-        .evaluate_and_start(score, false)
+        .evaluate_and_start(score, Language::Strudel)
         .expect("a playing score");
     tick_serial_for(
         &mut engine,
@@ -3613,7 +3680,7 @@ fn a_restart_during_a_failing_serial_open_tries_the_port_again() {
     engine.stop(timeout);
 
     engine
-        .evaluate_and_start(score, false)
+        .evaluate_and_start(score, Language::Strudel)
         .expect("the restart");
     tick_serial_for(
         &mut engine,
@@ -3999,12 +4066,12 @@ fn a_slow_successful_edit_hands_over_every_output_on_time() {
     let mut engine = silent_engine();
     let mut ports = Ports::open(&mut engine);
     engine
-        .evaluate_and_start(&ports.score("", LOW), false)
+        .evaluate_and_start(&ports.score("", LOW), Language::Strudel)
         .expect("a playing score");
     ports.tick(&mut engine, Duration::from_millis(2_500));
     let edited = unix_now();
     engine
-        .evaluate(&ports.score(A_SLOW_SECOND, HIGH), false)
+        .evaluate(&ports.score(A_SLOW_SECOND, HIGH), Language::Strudel)
         .expect("the slow edit installs");
     ports.tick(&mut engine, Duration::from_millis(2_500));
     let timeout = engine.stop_timeout();
@@ -4046,12 +4113,12 @@ fn a_fast_edit_sends_each_onset_once_on_every_output() {
     let mut engine = silent_engine();
     let mut ports = Ports::open(&mut engine);
     engine
-        .evaluate_and_start(&ports.score("", LOW), false)
+        .evaluate_and_start(&ports.score("", LOW), Language::Strudel)
         .expect("a playing score");
     ports.tick(&mut engine, Duration::from_millis(2_500));
     let edited = unix_now();
     engine
-        .evaluate(&ports.score("", HIGH), false)
+        .evaluate(&ports.score("", HIGH), Language::Strudel)
         .expect("the edit installs");
     ports.tick(&mut engine, Duration::from_millis(2_500));
     let timeout = engine.stop_timeout();
@@ -4149,7 +4216,7 @@ fn a_stop_during_a_slow_evaluation_sends_nothing_the_shield_held() {
     let mut engine = silent_engine();
     let mut ports = Ports::open(&mut engine);
     engine
-        .evaluate_and_start(&ports.score("", LOW), false)
+        .evaluate_and_start(&ports.score("", LOW), Language::Strudel)
         .expect("a playing score");
     ports.tick(&mut engine, Duration::from_millis(2_500));
 
@@ -4161,7 +4228,7 @@ fn a_stop_during_a_slow_evaluation_sends_nothing_the_shield_held() {
         stop.request_stop();
     });
     let error = engine
-        .evaluate("while (true) {}", false)
+        .evaluate("while (true) {}", Language::Strudel)
         .expect_err("the stop cancels the save");
     let stopped = unix_now();
     stopper.join().expect("the stop was asked for");
@@ -4182,7 +4249,7 @@ fn a_stop_during_a_slow_evaluation_sends_nothing_the_shield_held() {
     // one held.
     let restarted = unix_now();
     engine
-        .evaluate_and_start(&ports.score("", HIGH), false)
+        .evaluate_and_start(&ports.score("", HIGH), Language::Strudel)
         .expect("the next set plays");
     ports.tick(&mut engine, Duration::from_millis(4_500));
     let timeout = engine.stop_timeout();
@@ -4223,21 +4290,21 @@ fn a_refused_rewind_does_not_rewind_the_next_save() {
     })
     .expect("engine");
     engine
-        .evaluate_guarded("setcps(1); $: pure('a')", false, || false)
+        .evaluate_guarded("setcps(1); $: pure('a')", Language::Strudel, || false)
         .expect("a score to replace");
 
     // The worker plants the flag just before calling in, exactly as a
     // rewinding evaluate asks.
     engine.plant_from_zero_for_test();
     let error = engine
-        .evaluate_guarded("note(", false, || false)
+        .evaluate_guarded("note(", Language::Strudel, || false)
         .expect_err("the refused score");
     assert_eq!(error.kind(), "evaluation");
 
     // The next save joins the cycle that the count is in. Cycle zero would
     // mean that an unrelated typo rewound it.
     engine
-        .evaluate_guarded("setcps(1); $: pure('b')", false, || false)
+        .evaluate_guarded("setcps(1); $: pure('b')", Language::Strudel, || false)
         .expect("the next save");
     let joined = engine
         .requery_takeover_cycle_for_test()
@@ -4265,7 +4332,7 @@ fn rejected_piano_tripwire_output_is_retired_before_the_next_launch() {
         std::hint::black_box(allocation);
     });
     let error = engine
-        .evaluate_and_start("silence", false)
+        .evaluate_and_start("silence", Language::Strudel)
         .expect_err("the contaminated output must be refused");
     assert!(format!("{error:?}").contains("prior violation"));
     assert!(
@@ -4275,7 +4342,7 @@ fn rejected_piano_tripwire_output_is_retired_before_the_next_launch() {
     assert!(!engine.is_playing());
 
     engine
-        .evaluate_and_start("silence", false)
+        .evaluate_and_start("silence", Language::Strudel)
         .expect("a fresh output can launch the next score");
     let fresh = engine.device_report().expect("fresh output");
     assert_ne!(fresh.stream_id, rejected_stream);
@@ -4313,7 +4380,11 @@ fn piano_direct_output_survives_invalid_score_and_is_adopted_by_valid_score() {
     assert!(!engine.is_playing());
     assert_eq!(engine.snapshot().cycle, before.cycle);
     assert_eq!(engine.generation(), before.session_generation);
-    assert!(engine.evaluate_and_start("note(", false).is_err());
+    assert!(
+        engine
+            .evaluate_and_start("note(", Language::Strudel)
+            .is_err()
+    );
     assert_eq!(engine.device_report().unwrap().stream_id, stream);
     assert!(!engine.is_playing());
     assert_eq!(engine.snapshot().cycle, before.cycle);
@@ -4326,7 +4397,7 @@ fn piano_direct_output_survives_invalid_score_and_is_adopted_by_valid_score() {
             >= 2
     );
     engine
-        .evaluate_and_start("silence", false)
+        .evaluate_and_start("silence", Language::Strudel)
         .expect("valid score starts");
     assert!(engine.is_playing());
     assert_eq!(
@@ -4362,7 +4433,7 @@ fn a_stop_parks_the_output_and_the_next_start_adopts_the_same_stream() {
     })
     .unwrap();
     engine
-        .evaluate_and_start("note(36).s('sine').slow(16)", false)
+        .evaluate_and_start("note(36).s('sine').slow(16)", Language::Strudel)
         .expect("the first score starts");
     let deadline = Instant::now() + Duration::from_secs(2);
     loop {
@@ -4399,7 +4470,11 @@ fn a_stop_parks_the_output_and_the_next_start_adopts_the_same_stream() {
         std::thread::sleep(Duration::from_millis(2));
     };
     assert_eq!(parked.stream_id, stream);
-    assert!(engine.evaluate_and_start("note(", false).is_err());
+    assert!(
+        engine
+            .evaluate_and_start("note(", Language::Strudel)
+            .is_err()
+    );
     assert!(!engine.is_playing());
     let parked = engine.device_report().unwrap();
     assert_eq!(parked.stream_id, stream);
@@ -4408,7 +4483,7 @@ fn a_stop_parks_the_output_and_the_next_start_adopts_the_same_stream() {
         "a failed start leaves the output stopped"
     );
     engine
-        .evaluate_and_start("note(48).s('sine').slow(16)", false)
+        .evaluate_and_start("note(48).s('sine').slow(16)", Language::Strudel)
         .expect("the next score starts");
     assert!(engine.is_playing());
     let adopted = engine.device_report().unwrap();
@@ -4483,7 +4558,7 @@ fn piano_over_playback_tail_stops(immediate: bool) {
             1,
             1,
             "note(36).s('sine').slow(1)".into(),
-            false,
+            Language::Strudel,
             Launch::Now,
             false,
         )
@@ -4563,7 +4638,7 @@ fn piano_over_playback_tail_stops(immediate: bool) {
             2,
             2,
             "note(36).s('sine').slow(64)".into(),
-            false,
+            Language::Strudel,
             Launch::Now,
             false,
         )
@@ -4662,7 +4737,7 @@ fn a_new_default_output_after_a_stop_keeps_the_plugin_copies() {
         let mut engine = silent_engine();
         engine.master_bus().set_load_mode(mode);
         engine
-            .evaluate_and_start(&lane("0"), false)
+            .evaluate_and_start(&lane("0"), Language::Strudel)
             .expect("a start");
         take_copy(&mut engine);
         // The load of the plugin made a copy of each class and ended it,
@@ -4674,7 +4749,7 @@ fn a_new_default_output_after_a_stop_keeps_the_plugin_copies() {
         let _ = engine.stop(engine.stop_timeout());
         engine.set_output_device("silent").expect("a new output");
         engine
-            .evaluate_and_start(&lane("0"), false)
+            .evaluate_and_start(&lane("0"), Language::Strudel)
             .expect("a start");
         assert_eq!(peak_of(&mut engine, 1_200), 0.0, "a dry note: {mode:?}");
         assert_eq!(
@@ -4712,7 +4787,7 @@ fn a_new_default_output_after_a_stop_keeps_the_plugin_copies() {
     });
     engine.master_bus().set_load_mode(LoadMode::Async);
     engine
-        .evaluate_and_start(&lane("0.5"), false)
+        .evaluate_and_start(&lane("0.5"), Language::Strudel)
         .expect("a start");
     let (mut dry, started) = (0.0_f32, Instant::now());
     while !vst::engine_holds_unkept(&[]) {
@@ -4732,7 +4807,7 @@ fn a_new_default_output_after_a_stop_keeps_the_plugin_copies() {
     let _ = engine.stop(engine.stop_timeout());
     engine.set_output_device("silent").expect("a new output");
     engine
-        .evaluate_and_start(&lane("0.5"), false)
+        .evaluate_and_start(&lane("0.5"), Language::Strudel)
         .expect("a start");
     let started = Instant::now();
     let (heard, mut first) = loop {
@@ -4790,15 +4865,15 @@ fn a_new_default_output_after_a_stop_keeps_the_plugin_copies() {
         let _ = engine.stop(engine.stop_timeout());
         engine.set_output_device("silent").expect("a new output");
         engine
-            .evaluate_and_start(&lane("0.5"), false)
+            .evaluate_and_start(&lane("0.5"), Language::Strudel)
             .expect("a start");
         let anchor = cycle_zero(&mut engine);
         if launch {
             engine
-                .arm_launch(&edit, false, 1.0, false)
+                .arm_launch(&edit, Language::Strudel, 1.0, false)
                 .expect("a launch");
         } else {
-            engine.evaluate(&edit, false).expect("an edit");
+            engine.evaluate(&edit, Language::Strudel).expect("an edit");
         }
         // A turn of a held start runs no step.
         let turn = engine.tick(accepted_update).expect("a turn");
@@ -4827,7 +4902,7 @@ fn a_new_default_output_after_a_stop_keeps_the_plugin_copies() {
     let mut engine = silent_engine();
     engine.master_bus().set_load_mode(LoadMode::Wait);
     engine
-        .evaluate_and_start(&lane("1"), false)
+        .evaluate_and_start(&lane("1"), Language::Strudel)
         .expect("a start");
     take_copy(&mut engine);
     let _ = engine.stop(engine.stop_timeout());
@@ -4837,7 +4912,7 @@ fn a_new_default_output_after_a_stop_keeps_the_plugin_copies() {
     unsafe { std::env::remove_var(rustel_vst3_fixture::ECHO_ENV) };
     for new_output in [false, true] {
         engine
-            .evaluate_and_start(&lane("1"), false)
+            .evaluate_and_start(&lane("1"), Language::Strudel)
             .expect("a start");
         let started = Instant::now();
         while peak_of(&mut engine, 10) < 0.05 {
@@ -4852,7 +4927,7 @@ fn a_new_default_output_after_a_stop_keeps_the_plugin_copies() {
             engine.set_output_device("silent").expect("a new output");
         }
         engine
-            .evaluate_and_start(&lane("0"), false)
+            .evaluate_and_start(&lane("0"), Language::Strudel)
             .expect("a start");
         // The first turn takes the levels the parked output kept from the
         // note before the Stop. Cycle zero comes later.
@@ -4920,8 +4995,15 @@ fn two_scenes_with_one_text_wait_for_one_copy() {
     // Scene `scene` plays `text` now, as the request `scene`.
     let press = |worker: &StudioWorker, scene: u64, text: &str| {
         let text = std::sync::Arc::from(text);
-        let sent =
-            worker.try_evaluate_document(scene, scene, text, false, Launch::Now, false, scene);
+        let sent = worker.try_evaluate_document(
+            scene,
+            scene,
+            text,
+            Language::Strudel,
+            Launch::Now,
+            false,
+            scene,
+        );
         sent.expect("a press");
     };
     // Reads the events of the worker until the answer of the press of

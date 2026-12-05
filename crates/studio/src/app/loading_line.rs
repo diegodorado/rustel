@@ -284,7 +284,7 @@ mod tests {
             let y = header_y(&buffer);
             let row = row_text(&buffer, y);
             assert!(row.contains("REC 0:05"), "{row}");
-            assert!(row.trim_end().ends_with("first"), "{row}");
+            assert!(row.trim_end().ends_with("first · strudel"), "{row}");
             let words = row.find("waiting for").expect("the words are drawn");
             assert!(words > row.find("REC").expect("the take"), "{row}");
             let label: String = row[words..].chars().take_while(|c| *c != '…').collect();

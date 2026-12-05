@@ -3,6 +3,7 @@
 
 #![cfg(all(feature = "vst", feature = "device-audio", feature = "test-support"))]
 
+use rustel_runtime::Language;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
@@ -82,7 +83,7 @@ fn an_edit_waits_for_its_plugin_copies() {
     };
     session.schedule_through(0.05, 0.05).expect("cover");
     let comment = format!("{playing}\n// $: s(\"sine\").vst(\"rustel fixture\")");
-    let prepared = session.prepare_reload(&comment, false, 0.0, &stopped, || 0.05);
+    let prepared = session.prepare_reload(&comment, Language::Strudel, 0.0, &stopped, || 0.05);
     assert!(!prepared.expect("prepare a comment"));
     assert!(!loaded());
     assert!(!session.ran_plugin_calls());
@@ -99,7 +100,7 @@ fn an_edit_waits_for_its_plugin_copies() {
     rustel_runtime::vst::set_user_folders(vec![new.path().to_path_buf()]);
     let unused =
         format!("const name = 'rustel later';\nconst unused = note(\"c2\").vsti(name);\n{playing}");
-    let prepared = session.prepare_reload(&unused, false, 0.0, &stopped, || 0.05);
+    let prepared = session.prepare_reload(&unused, Language::Strudel, 0.0, &stopped, || 0.05);
     assert!(!prepared.expect("prepare a call with no lane"));
     host.wait_idle();
     session.plugins_pending(0.0, 1.0, Duration::from_secs(1));
@@ -113,14 +114,14 @@ fn an_edit_waits_for_its_plugin_copies() {
     let muted = format!(
         "const name = 'rustel fixture tone';\n{playing}\n_$: note(\"c2\").s(\"sine\").vsti(name)"
     );
-    let prepared = session.prepare_reload(&muted, false, 0.0, &stopped, || 0.05);
+    let prepared = session.prepare_reload(&muted, Language::Strudel, 0.0, &stopped, || 0.05);
     assert!(!prepared.expect("prepare a muted lane"));
     assert_eq!(copies(), 1, "the copy of the muted lane");
 
     let edit = format!("{playing}{}", lane(3));
     session.schedule_through(0.1, 0.1).expect("cover");
     let generation = session.generation();
-    let reload = session.reload_live(&edit, false, &stopped, past_the_cover(0.15));
+    let reload = session.reload_live(&edit, Language::Strudel, &stopped, past_the_cover(0.15));
     assert_eq!(reload.expect("edit"), LiveReload::Waiting);
     assert_eq!(session.active_source(), Some(playing));
     assert_eq!(session.generation(), generation);
@@ -135,7 +136,7 @@ fn an_edit_waits_for_its_plugin_copies() {
     // The landing: the copy is ready, and the text evaluates again.
     wait_for_copies(&mut session, &edit);
     session.schedule_through(0.2, 0.2).expect("cover");
-    let landed = session.reload_live(&edit, false, &stopped, || 0.25);
+    let landed = session.reload_live(&edit, Language::Strudel, &stopped, || 0.25);
     assert_eq!(
         landed.expect("landing"),
         LiveReload::Installed(generation + 1)
@@ -152,7 +153,7 @@ fn an_edit_waits_for_its_plugin_copies() {
     let launch = format!("{edit}{}", lane(4));
     let generation = session.generation();
     session.schedule_through(0.3, 0.3).expect("cover");
-    let prepared = session.prepare_reload(&launch, false, 0.0, &stopped, || 0.3);
+    let prepared = session.prepare_reload(&launch, Language::Strudel, 0.0, &stopped, || 0.3);
     assert!(prepared.expect("prepare"));
     assert_eq!(session.active_source(), Some(edit.as_str()));
     assert_eq!(session.generation(), generation);
@@ -162,7 +163,7 @@ fn an_edit_waits_for_its_plugin_copies() {
     session.cancel_plugin_hold();
     assert!(session.plugins_waited_for(&launch).is_none());
     assert_eq!(copies(), built - 1, "the copy only the plan made");
-    let prepared = session.prepare_reload(&launch, false, 0.0, &stopped, || 0.35);
+    let prepared = session.prepare_reload(&launch, Language::Strudel, 0.0, &stopped, || 0.35);
     assert!(prepared.expect("prepare again"));
     session.cancel_plugin_hold();
 
@@ -170,7 +171,7 @@ fn an_edit_waits_for_its_plugin_copies() {
     // at once. The caller then gives it a later line.
     session.schedule_through(0.36, 0.36).expect("cover");
     session.set_next_takeover_time(0.37);
-    let reload = session.reload_live(&launch, false, &stopped, || 0.36);
+    let reload = session.reload_live(&launch, Language::Strudel, &stopped, || 0.36);
     assert_eq!(reload.expect("launch"), LiveReload::Waiting);
     assert_eq!(session.active_source(), Some(edit.as_str()));
     session.clear_next_takeover_time();
@@ -180,26 +181,26 @@ fn an_edit_waits_for_its_plugin_copies() {
     // text that waits. Its wait and its plan end, and the plugin host ends
     // the copy only the plan made. The next plan gives the lane a new chain.
     session.schedule_through(0.38, 0.38).expect("cover");
-    let reload = session.reload_live(&launch, false, &stopped, past_the_cover(0.38));
+    let reload = session.reload_live(&launch, Language::Strudel, &stopped, past_the_cover(0.38));
     assert_eq!(reload.expect("launch"), LiveReload::Waiting);
     let built = copies();
     let commented: Vec<String> = launch.lines().map(|line| format!("// {line}")).collect();
     let commented = commented.join("\n");
-    let reload = session.reload_live(&commented, false, &stopped, || 0.39);
+    let reload = session.reload_live(&commented, Language::Strudel, &stopped, || 0.39);
     assert_eq!(
         reload.expect("comments"),
         LiveReload::Installed(generation + 1)
     );
     assert!(session.plugins_waited_for(&launch).is_none());
     assert_eq!(copies(), built - 1, "the copy only the plan made");
-    let prepared = session.prepare_reload(&launch, false, 0.0, &stopped, || 0.39);
+    let prepared = session.prepare_reload(&launch, Language::Strudel, 0.0, &stopped, || 0.39);
     assert!(prepared.expect("prepare after the comments"));
     // A launch with no pattern prepares nothing, and the plan before ends.
     let built = copies();
-    let prepared = session.prepare_reload(&commented, false, 0.0, &stopped, || 0.39);
+    let prepared = session.prepare_reload(&commented, Language::Strudel, 0.0, &stopped, || 0.39);
     assert!(!prepared.expect("prepare the comments"));
     assert_eq!(copies(), built - 1, "the copy of the plan before");
-    let prepared = session.prepare_reload(&launch, false, 0.0, &stopped, || 0.39);
+    let prepared = session.prepare_reload(&launch, Language::Strudel, 0.0, &stopped, || 0.39);
     assert!(prepared.expect("prepare after a launch with no pattern"));
     session.cancel_plugin_hold();
 
@@ -210,16 +211,16 @@ fn an_edit_waits_for_its_plugin_copies() {
     // its line.
     let later = format!("{edit}\n$: note(\"<~!3 c6>\").s(\"sine\").vst(\"rustel fixture\")");
     session.schedule_through(0.39, 0.39).expect("cover");
-    let prepared = session.prepare_reload(&later, false, 0.0, &stopped, || 0.39);
+    let prepared = session.prepare_reload(&later, Language::Strudel, 0.0, &stopped, || 0.39);
     assert!(prepared.expect("prepare a lane of cycle 3"));
     wait_for_copies(&mut session, &later);
-    let prepared = session.prepare_reload(&later, false, 0.0, &stopped, || 0.39);
+    let prepared = session.prepare_reload(&later, Language::Strudel, 0.0, &stopped, || 0.39);
     assert!(!prepared.expect("prepare with each copy ready"));
     assert_eq!(session.plugins_waited_for(&later), Some((0, 2)));
     let fire = |session: &mut Session| {
         session.start_next_from_zero();
         session.set_next_takeover_time(0.395);
-        session.reload_live(&later, false, &stopped, || 0.39)
+        session.reload_live(&later, Language::Strudel, &stopped, || 0.39)
     };
     waiting_lines(&mut session);
     session.set_plugin_rate(44_100);
@@ -241,6 +242,6 @@ fn an_edit_waits_for_its_plugin_copies() {
     session.set_plugin_wait(false);
     let late = format!("{edit}{}", lane(5));
     session.schedule_through(0.4, 0.4).expect("cover");
-    let reload = session.reload_live(&late, false, &stopped, past_the_cover(0.45));
+    let reload = session.reload_live(&late, Language::Strudel, &stopped, past_the_cover(0.45));
     assert_eq!(reload.expect("edit"), LiveReload::Installed(generation + 3));
 }

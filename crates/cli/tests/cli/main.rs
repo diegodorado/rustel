@@ -5841,6 +5841,26 @@ fn validate_rejects_an_invalid_score_with_a_diagnostic() {
     );
 }
 
+/// A score file's extension names its language: the same text that is a
+/// mini-notation or Mondo score is not a Strudel one.
+#[test]
+fn validate_reads_a_score_in_the_language_of_its_extension() {
+    for (name, text) in [("language.mini", "bd sd"), ("language.mondo", "s [bd sd]")] {
+        let score = scratch(name);
+        std::fs::write(&score, text).expect("write score");
+        let out = ok_stdout(&["validate", &score.to_string_lossy(), "--json"]);
+        let verdict: serde_json::Value = serde_json::from_str(&out).expect("validate verdict JSON");
+        assert_eq!(verdict["validate"]["status"], "valid", "{name}");
+        let strudel = score.with_extension("strudel");
+        std::fs::write(&strudel, text).expect("write score");
+        let out = run(&["validate", &strudel.to_string_lossy()]);
+        assert_ne!(out.status.code(), Some(0), "{text:?} is not Strudel");
+        for path in [score, strudel] {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
 #[test]
 fn validate_reports_a_missing_file_as_io_not_success() {
     // Assert rustel's own prefix, not the operating system's wording, which

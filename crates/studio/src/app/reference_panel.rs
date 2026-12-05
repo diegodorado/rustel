@@ -319,9 +319,19 @@ impl App {
     /// otherwise at the caret.
     pub(super) fn insert_reference_name(&mut self, name: String) -> Result<(), RuntimeError> {
         let anchor = self.reference_anchor.take();
+        // Only Strudel writes a function as a call or a link of a chain:
+        // Mondo and Tidal apply it by name, as in `# fast 2`.
         let landing = anchor
             .as_ref()
             .map_or(Landing::Bare, |anchor| anchor.landing);
+        let landing = match landing {
+            Landing::Call | Landing::Member
+                if self.scenes.current().language() != Language::Strudel =>
+            {
+                Landing::Bare
+            }
+            landing => landing,
+        };
         // The word is replaced if it is still there: its range is followed
         // through whatever edited the text since - a visual growing its
         // rows counts as an edit too - and must still read the same.

@@ -177,7 +177,8 @@ impl App {
             if len < 2 {
                 // One scene and a wish for two panes: make the second scene
                 // right here, the way Ctrl+N then Ctrl+E would.
-                match self.scenes.create("") {
+                let language = self.scenes.current().language();
+                match self.scenes.create("", language) {
                     Ok(id) => {
                         self.persist_manifest();
                         self.panes.push(Pane {
@@ -835,7 +836,10 @@ mod tests {
             let mut app = crate::app::tests::support::app_over(directory);
             for index in 1..count {
                 app.scenes
-                    .create(&format!("// scene {index}\n$: s(\"hh\")\n"))
+                    .create(
+                        &format!("// scene {index}\n$: s(\"hh\")\n"),
+                        Language::Strudel,
+                    )
                     .unwrap();
             }
             app.frame = Rect::new(0, 0, 140, 40);

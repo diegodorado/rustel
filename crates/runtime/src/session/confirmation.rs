@@ -260,7 +260,7 @@ impl Session {
         // different one. Snapshotting only clones fixed-size ownership handles.
         let settings = self.js.snapshot_published_runtime_settings();
         let csound = self.csound_snapshot();
-        let text_bytes = self.last_source.as_ref().map_or(0, |source| source.len());
+        let text_bytes = self.last_text().map_or(0, str::len);
         let bytes = if self.last_source.is_none() {
             Some(0)
         } else {
@@ -328,20 +328,23 @@ impl Session {
         // dictionaries and fixed history cells are charged even while shared;
         // mutable dictionary contents remain outside this budget under their
         // existing ownership contract.
-        let captured = self.last_source.as_ref().map(|source| AudibleSource {
-            generation,
-            source: source.clone(),
-            mini: self.last_path == super::EvaluateSource::MiniRust,
-            settings,
-            csound,
-            cps: self.scheduler.cps(),
-            cycle_zero_time: self
-                .scheduler
-                .time_at_cycle(rustel_fraction::Fraction::ZERO),
-            evaluated_cycle: self.installed_cycle,
-            #[cfg(feature = "vst")]
-            document: self.lanes.document(),
-        });
+        let captured = self
+            .last_source
+            .as_ref()
+            .map(|(source, language)| AudibleSource {
+                generation,
+                source: source.clone(),
+                language: *language,
+                settings,
+                csound,
+                cps: self.scheduler.cps(),
+                cycle_zero_time: self
+                    .scheduler
+                    .time_at_cycle(rustel_fraction::Fraction::ZERO),
+                evaluated_cycle: self.installed_cycle,
+                #[cfg(feature = "vst")]
+                document: self.lanes.document(),
+            });
         let book = self
             .audio_confirmations
             .as_mut()
@@ -419,6 +422,7 @@ mod tests {
 
     use super::super::SessionConfig;
     use super::*;
+    use crate::Language;
     use rustel_audio::TakeoverCut;
 
     fn silent_session() -> (Session, ManualLiveOutput) {
@@ -511,7 +515,7 @@ mod tests {
         assert!(session.consume_audio_confirmations());
         assert_eq!(session.confirmed_audio_generation(), Some(generation_a));
 
-        let generation_b = session.reload_at("~ ~", true, 0.0).unwrap();
+        let generation_b = session.reload_at("~ ~", Language::Mini, 0.0).unwrap();
         let key_b = reserve(&mut session);
         publish_silence(&mut session, key_b, 256, 384);
         output
@@ -638,7 +642,9 @@ mod tests {
         session.set_rng_mode(RngMode::Precise);
         session.set_default_join(Alignment::Out);
         session.set_default_voicings(Some("guidetones"));
-        let generation_b = session.reload_at("~ ~", true, 0.0).expect("source B");
+        let generation_b = session
+            .reload_at("~ ~", Language::Mini, 0.0)
+            .expect("source B");
         let key_b = reserve(&mut session);
         publish_silence(&mut session, key_b, 0, 128);
         output
@@ -648,7 +654,9 @@ mod tests {
         session.set_rng_mode(RngMode::Legacy);
         session.set_default_join(Alignment::Mix);
         session.set_default_voicings(Some("lefthand"));
-        let generation_c = session.reload_at("~ ~ ~", true, 0.0).expect("source C");
+        let generation_c = session
+            .reload_at("~ ~ ~", Language::Mini, 0.0)
+            .expect("source C");
         assert!(session.audible_source.is_none());
         copy_silence(&mut output);
         assert!(session.audible_source.is_none());
@@ -657,14 +665,14 @@ mod tests {
         let retained = session.audible_source.as_ref().expect("confirmed B");
         assert_eq!(retained.generation, generation_b);
         assert_eq!(retained.source.as_ref(), "~ ~");
-        assert!(retained.mini);
+        assert_eq!(retained.language, Language::Mini);
         assert_eq!(
             settings_view(&retained.settings),
             (RngMode::Precise, Alignment::Out, "guidetones".into())
         );
         assert_eq!(session.generation(), generation_c);
         assert_eq!(session.confirmed_audio_generation(), Some(generation_b));
-        assert_eq!(session.last_source.as_deref(), Some("~ ~ ~"));
+        assert_eq!(session.active_source(), Some("~ ~ ~"));
         assert_eq!(
             settings_view(&session.js.snapshot_published_runtime_settings()),
             (RngMode::Legacy, Alignment::Mix, "lefthand".into())
@@ -731,7 +739,7 @@ mod tests {
         let (mut session, output) = silent_session();
         // This is payload admission, not score parsing: existing owned text
         // must be measured before a receipt duplicates it.
-        session.last_source = Some(" ".repeat(MAX_PAYLOAD_BYTES).into());
+        session.last_source = Some((" ".repeat(MAX_PAYLOAD_BYTES).into(), Language::Strudel));
         let before_cursor = session.scheduler.scheduled_to_cycle();
         let before_token = session.audio_confirmations.as_ref().unwrap().next_token;
         let error = session
@@ -871,7 +879,7 @@ mod tests {
         // payload from an unrelated current Session publication.
         published_settings.with(|| rustel_core::voicings::set_default_voicings(&oversized));
         session
-            .reload_at("~ ~", true, 0.0)
+            .reload_at("~ ~", Language::Mini, 0.0)
             .expect("next silent source");
         assert_eq!(
             session
@@ -979,13 +987,17 @@ mod tests {
     #[test]
     fn device_retirement_consumes_completed_old_epoch_before_dropping_unfinished_windows() {
         let (mut session, mut output) = silent_session();
-        let generation_b = session.reload_at("~ ~", true, 0.0).expect("source B");
+        let generation_b = session
+            .reload_at("~ ~", Language::Mini, 0.0)
+            .expect("source B");
         let key_b = reserve(&mut session);
         publish_silence(&mut session, key_b, 0, 128);
         output
             .device()
             .set_generation(generation_b, 0, TakeoverCut::None);
-        let generation_c = session.reload_at("~ ~ ~", true, 0.0).expect("source C");
+        let generation_c = session
+            .reload_at("~ ~ ~", Language::Mini, 0.0)
+            .expect("source C");
         let key_c = reserve(&mut session);
         publish_silence(&mut session, key_c, 256, 384);
         assert_eq!(key_b.epoch, key_c.epoch);
@@ -1008,7 +1020,7 @@ mod tests {
         assert_eq!(retained.generation, generation_b);
         assert_eq!(retained.source.as_ref(), "~ ~");
         assert_eq!(session.generation(), generation_c);
-        assert_eq!(session.last_source.as_deref(), Some("~ ~ ~"));
+        assert_eq!(session.active_source(), Some("~ ~ ~"));
         assert_eq!(retained_windows(&session), 0);
         assert!(channel.pop_terminal().is_none());
         assert!(session.reserve_audio_confirmation().is_err());

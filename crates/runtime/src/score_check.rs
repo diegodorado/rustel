@@ -1,16 +1,12 @@
 //! Answering "is this a valid score": the static findings from
 //! [`lint::lint`], plus whatever a dry run of the engine itself turns up.
 //! `check` reports both together; `query` refuses the lint findings that
-//! need no sample library before its own fallback-free evaluation (through
-//! [`Session::evaluate_no_fallback_cancellable`]), so a mistake is not
+//! need no sample library before its own evaluation, so a mistake is not
 //! listed as an empty pattern.
 //!
 //! The lint module is deliberately static - it never evaluates the score,
 //! so it cannot see a name that resolves to nothing until the engine runs,
-//! or a score that throws outright. strudel.cc has no equivalent recovery:
-//! a JavaScript failure there is a `ReferenceError` in the console, not a
-//! quiet reinterpretation as mini-notation. Both commands refuse that
-//! recovery so both agree with it.
+//! or a score that throws outright.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -20,6 +16,7 @@ use rustel_fraction::Fraction;
 use crate::lint::{self, Diagnostic, Level};
 use crate::samples::SampleLibrary;
 use crate::session::{RuntimeError, ScoreEngine, Session};
+use rustel_transpiler::Language;
 
 /// Where an evaluation failure happened, when the underlying message says.
 ///
@@ -67,12 +64,14 @@ impl ScoreCheck {
 /// exactly as an ordinary one-shot evaluation would.
 pub fn check_score(
     source: &str,
+    language: Language,
     library: Option<&SampleLibrary>,
     session: &mut Session,
     cancellation: &AtomicBool,
 ) -> ScoreCheck {
     check_score_with(
         source,
+        language,
         library,
         session,
         cancellation,
@@ -84,13 +83,14 @@ pub fn check_score(
 /// defined, which the session has already evaluated.
 pub fn check_score_with(
     source: &str,
+    language: Language,
     library: Option<&SampleLibrary>,
     session: &mut Session,
     cancellation: &AtomicBool,
     context: &lint::LintContext,
 ) -> ScoreCheck {
     let mut eval_error = session
-        .evaluate_no_fallback_cancellable(source, cancellation)
+        .evaluate_cancellable(source, language, cancellation)
         .err()
         .map(|error| {
             let message = error.to_string();
@@ -145,7 +145,7 @@ pub fn check_score_with(
     }
     // Evaluation queues imports under the session's existing sample grants.
     // The linter judges only the sources the loader has finished publishing.
-    let mut diagnostics = lint::lint_with(source, false, library, context);
+    let mut diagnostics = lint::lint_with(source, language, library, context);
     if eval_error.is_none()
         && library.is_some()
         && !cancellation.load(Ordering::Relaxed)

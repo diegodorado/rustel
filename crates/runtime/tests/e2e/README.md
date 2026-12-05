@@ -58,7 +58,8 @@ Run it locally or dispatch Heavy CI for the current commit.
 | `scores/docs` | 454 | upstream documentation examples, with exact duplicates removed |
 | `scores/probes` | 66 | narrow synthesis cases - one oscillator, one filter |
 
-Each score is an ordinary `.strudel` file. Play one, and press Ctrl+C to stop:
+Each score is an ordinary score file, `.strudel` for most and `.mondo` or
+`.tidal` for one in those languages. Play one, and press Ctrl+C to stop:
 
 ```sh
 cargo run --release -p rustel -- play crates/runtime/tests/e2e/scores/corpus/songs/madeallup.strudel

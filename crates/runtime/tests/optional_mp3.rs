@@ -2,7 +2,7 @@
 
 #![cfg(not(feature = "mp3-export"))]
 
-use rustel_runtime::{RenderFormat, RuntimeError, Session};
+use rustel_runtime::{Language, RenderFormat, RuntimeError, Session};
 
 fn assert_unsupported(error: RuntimeError) {
     assert_eq!(error.kind(), "unsupported", "got {error}");
@@ -54,7 +54,7 @@ fn mp3_replay_is_rejected_before_installing_a_saved_score() {
     let saves = [(0.0, "throw new Error('must not evaluate')".to_owned())];
     assert_unsupported(
         session
-            .render_session(&saves, 0.0, Some(0.125), &path, true)
+            .render_session(&saves, Language::Strudel, 0.0, Some(0.125), &path, true)
             .expect_err("MP3 replay is unavailable"),
     );
     assert!(!path.exists());

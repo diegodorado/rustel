@@ -1005,6 +1005,7 @@ mod tests {
         let cell = cutoff..cutoff + "4000".len();
         let layout = rustel_runtime::ui_events::visual_layout_with_live_numbers(
             installed,
+            Language::Strudel,
             2,
             &as_written(std::slice::from_ref(&cell)),
         )
@@ -1061,6 +1062,7 @@ mod tests {
         let layout = |generation, cells: &[Range<usize>]| {
             rustel_runtime::ui_events::visual_layout_with_live_numbers(
                 installed,
+                Language::Strudel,
                 generation,
                 &as_written(cells),
             )
@@ -1133,6 +1135,7 @@ mod tests {
             app.pending_evaluation = None;
             let layout = rustel_runtime::ui_events::visual_layout_with_live_numbers(
                 installed,
+                Language::Strudel,
                 generation,
                 &as_written(std::slice::from_ref(&cell)),
             )
@@ -1207,6 +1210,7 @@ mod tests {
             app.pending_evaluation = None;
             let layout = rustel_runtime::ui_events::visual_layout_with_live_numbers(
                 installed,
+                Language::Strudel,
                 generation,
                 &as_written(cells),
             )
@@ -1354,8 +1358,13 @@ mod tests {
         // The reinstall was sent and answered, and its layout has no cell.
         app.pending_evaluation = None;
         app.inflight.clear();
-        let layout = rustel_runtime::ui_events::visual_layout_with_live_numbers(installed, 2, &[])
-            .expect("layout");
+        let layout = rustel_runtime::ui_events::visual_layout_with_live_numbers(
+            installed,
+            Language::Strudel,
+            2,
+            &[],
+        )
+        .expect("layout");
         app.handle_control(StudioControlEvent::Layout(layout));
         app.drag_knob(0, rail, 20);
         assert!(app.live_numbers_now(app.scenes.current().id).is_empty());
@@ -1436,6 +1445,7 @@ mod tests {
         app.pending_evaluation = None;
         let layout = rustel_runtime::ui_events::visual_layout_with_live_numbers(
             installed,
+            Language::Strudel,
             2,
             &as_written(std::slice::from_ref(&output_cell)),
         )
@@ -1462,6 +1472,7 @@ mod tests {
         app.pending_evaluation = None;
         let layout = rustel_runtime::ui_events::visual_layout_with_live_numbers(
             installed,
+            Language::Strudel,
             3,
             &as_written(&[output_cell, cutoff_cell.clone()]),
         )
@@ -1507,6 +1518,7 @@ mod tests {
         app.pending_evaluation = None;
         let layout = rustel_runtime::ui_events::visual_layout_with_live_numbers(
             &installed,
+            Language::Strudel,
             2,
             &as_written(std::slice::from_ref(&cell)),
         )
@@ -1561,6 +1573,7 @@ mod tests {
         app.pending_evaluation = None;
         let layout = rustel_runtime::ui_events::visual_layout_with_live_numbers(
             installed,
+            Language::Strudel,
             2,
             &as_written(std::slice::from_ref(&depth_cell)),
         )
@@ -1580,6 +1593,7 @@ mod tests {
         app.pending_evaluation = None;
         let layout = rustel_runtime::ui_events::visual_layout_with_live_numbers(
             installed,
+            Language::Strudel,
             3,
             &as_written(&[gainl_cell, depth_cell.clone()]),
         )
@@ -1657,6 +1671,7 @@ mod tests {
         // the second reinstall is still inflight, dragging `gainl` does not drop it.
         let layout_first = rustel_runtime::ui_events::visual_layout_with_live_numbers(
             installed,
+            Language::Strudel,
             2,
             &as_written(std::slice::from_ref(&depth_cell)),
         )
@@ -1675,6 +1690,7 @@ mod tests {
         app.pending_evaluation = None;
         let layout_both = rustel_runtime::ui_events::visual_layout_with_live_numbers(
             installed,
+            Language::Strudel,
             3,
             &as_written(&[gainl_cell.clone(), depth_cell.clone()]),
         )
@@ -1793,6 +1809,7 @@ mod tests {
         app.pending_evaluation = None;
         let layout_v1 = rustel_runtime::ui_events::visual_layout_with_live_numbers(
             installed,
+            Language::Strudel,
             2,
             &as_written(std::slice::from_ref(&cell_v1)),
         )
@@ -1856,6 +1873,7 @@ mod tests {
         app.launch_arming.disarm();
         let layout_v2 = rustel_runtime::ui_events::visual_layout_with_live_numbers(
             &source_v2,
+            Language::Strudel,
             3,
             &as_written(std::slice::from_ref(&cell_v2)),
         )
@@ -1897,6 +1915,7 @@ mod tests {
         app.pending_evaluation = None;
         let layout = rustel_runtime::ui_events::visual_layout_with_live_numbers(
             installed,
+            Language::Strudel,
             2,
             &as_written(std::slice::from_ref(&cell)),
         )
@@ -1950,6 +1969,7 @@ mod tests {
         app.pending_evaluation = None;
         let layout = rustel_runtime::ui_events::visual_layout_with_live_numbers(
             installed,
+            Language::Strudel,
             2,
             &[EngineLiveNumber {
                 literal: cell,

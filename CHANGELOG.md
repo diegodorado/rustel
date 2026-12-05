@@ -3,6 +3,9 @@
 ## Unreleased
 
 - Studio copies reach your computer's clipboard over SSH and in the browser VM, through OSC 52 in terminals that support it.
+- Scores in Mondo (`.mondo`), Tidal (`.tidal`) and mini-notation (`.mini`) files. In Studio, the Scene menu switches a scene's language, a new scene takes the current one's language, Settings picks the language of a new set, and a `@lang` field names it in the score.
+- `rustel studio --lang` replaces `--mini`.
+- A Strudel score that fails is no longer retried as mini-notation.
 
 ## v0.1.13
 

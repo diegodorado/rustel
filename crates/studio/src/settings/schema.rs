@@ -6,6 +6,7 @@ use crate::editor::EditorKeybindings;
 use crate::graphics::RenderingMode;
 use crate::reference::Category;
 use crate::terminal::CaretShape;
+use rustel_transpiler::Language;
 
 use super::{
     BACKDROP_OPACITY_DEFAULT, EDITOR_OPACITY_DEFAULT, INTERFACE_OPACITY_DEFAULT,
@@ -1283,10 +1284,10 @@ pub struct UiSettings {
     /// What the studio does when another program saves the open score's
     /// file. Off by default: reading the file again is opted into.
     pub external_changes: ExternalChanges,
-    /// Whether an update renames the score's file to its `@title` field.
+    /// Whether an update renames the score's file from its `@title` and `@lang` fields.
     /// Off by default: a file's name is the player's own arrangement, and
     /// files that moved on their own would be a surprise the first time.
-    pub sync_name_from_title: bool,
+    pub sync_name_from_metadata: bool,
     pub load_mode: LoadMode,
     /// MIDI clock out, by port; none to send none.
     pub clock_out: Option<String>,
@@ -1375,6 +1376,8 @@ pub struct UiSettings {
     /// an error the same way in every mode, and says why in the footer and
     /// the log: the setting is the studio's, not the engine's.
     pub syntax_check: SyntaxCheck,
+    /// The language a new scene is written in, so its file's extension.
+    pub default_language: Language,
     /// Score formatting rules (also editable under `"format"` in `studio.json`).
     pub format: FormatSettings,
     /// The log panel shows the studio's running commentary as well as the
@@ -1475,7 +1478,7 @@ impl Default for UiSettings {
             auto_evaluate: false,
             typing_pause: TypingPause::Medium,
             external_changes: ExternalChanges::Off,
-            sync_name_from_title: true,
+            sync_name_from_metadata: true,
             load_mode: LoadMode::Wait,
             clock_out: None,
             clock_in: None,
@@ -1506,6 +1509,7 @@ impl Default for UiSettings {
             brackets: true,
             caret_shape: CaretShape::default(),
             syntax_check: SyntaxCheck::Full,
+            default_language: Language::Strudel,
             format: FormatSettings::default(),
             log_verbose: false,
             examples_stack: false,

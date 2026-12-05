@@ -2445,7 +2445,14 @@ mod tests {
                 assert!(!path.exists(), "replay destination must be fresh");
                 BUILT_DISPATCH.set(None);
                 let report = session
-                    .render_session(&saves, 0.0, Some(DISPATCH_DURATION), &path, mp3)
+                    .render_session(
+                        &saves,
+                        crate::Language::Strudel,
+                        0.0,
+                        Some(DISPATCH_DURATION),
+                        &path,
+                        mp3,
+                    )
                     .expect("saved session render");
                 assert!(report.onset_count > 0);
                 assert!(report.query_threw.is_none());

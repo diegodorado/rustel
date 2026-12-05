@@ -519,6 +519,22 @@ impl App {
             self.toast("nothing to preview");
             return;
         }
+        // A snippet is Strudel, and joins a score only as one text with it.
+        // A preview that sounds alone has no score under it.
+        let over_a_score = playing
+            && self
+                .snippet_preview
+                .as_ref()
+                .is_none_or(|sounding| sounding.restore.is_some());
+        if over_a_score
+            && self
+                .audible_scene
+                .and_then(|id| self.scenes.get(id))
+                .is_some_and(|scene| scene.language() != Language::Strudel)
+        {
+            self.toast("a snippet plays under a Strudel score only");
+            return;
+        }
         // One preview at a time. With one already sounding, the score this
         // is measured against is the one under that - what is installed
         // now is the score with the last snippet on the end of it, and
@@ -2464,6 +2480,26 @@ mod tests {
                 playing: true,
                 ..Default::default()
             });
+        }
+
+        /// A snippet is Strudel: it does not join a playing score written
+        /// in another language.
+        #[test]
+        fn a_snippet_does_not_join_a_score_in_another_language() {
+            let directory = tempfile::tempdir().expect("temp dir");
+            let mut app = app_over(directory.path());
+            app.set_scene_language(Language::Mondo);
+            app.audible_scene = Some(app.scenes.current().id);
+            app.evaluated_source = Some(Arc::from("s [bd sd]"));
+            app.snapshot = Some(StudioSnapshot {
+                playing: true,
+                ..Default::default()
+            });
+
+            app.preview_snippet_score("$: s(\"hh\")");
+
+            assert!(app.snippet_preview.is_none());
+            assert!(app.pending_evaluation.is_none());
         }
 
         #[test]

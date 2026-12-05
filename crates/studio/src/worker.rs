@@ -22,6 +22,7 @@
 //! coalescing) prevents snapshot backlogs, and `IDLE_POLL = 50ms` /
 //! `SNAPSHOT_INTERVAL = 100ms` pace background housekeeping.
 
+use rustel_transpiler::Language;
 use std::collections::VecDeque;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -154,7 +155,8 @@ enum EngineCommand {
         editor_revision: u64,
         command_epoch: u64,
         source: Arc<str>,
-        mini: bool,
+        /// The language of `source`, from its scene's file.
+        language: Language,
         launch: Launch,
         /// The score starts from its own cycle zero rather than joining
         /// the cycle already running. Orthogonal to `launch`, which says
@@ -493,11 +495,19 @@ impl StudioWorker {
         request_id: u64,
         editor_revision: u64,
         source: Arc<str>,
-        mini: bool,
+        language: Language,
         launch: Launch,
         rewind: bool,
     ) -> Result<(), EvaluationSendError> {
-        self.try_evaluate_document(request_id, editor_revision, source, mini, launch, rewind, 0)
+        self.try_evaluate_document(
+            request_id,
+            editor_revision,
+            source,
+            language,
+            launch,
+            rewind,
+            0,
+        )
     }
 
     /// [`Self::try_evaluate`] for a text of `document`, the scene id of its
@@ -508,7 +518,7 @@ impl StudioWorker {
         request_id: u64,
         editor_revision: u64,
         source: Arc<str>,
-        mini: bool,
+        language: Language,
         launch: Launch,
         rewind: bool,
         document: u64,
@@ -517,7 +527,7 @@ impl StudioWorker {
             request_id,
             editor_revision,
             source,
-            mini,
+            language,
             launch,
             rewind,
             false,
@@ -535,7 +545,7 @@ impl StudioWorker {
         request_id: u64,
         editor_revision: u64,
         source: Arc<str>,
-        mini: bool,
+        language: Language,
         launch: Launch,
         rewind: bool,
         document: u64,
@@ -545,7 +555,7 @@ impl StudioWorker {
             request_id,
             editor_revision,
             source,
-            mini,
+            language,
             launch,
             rewind,
             false,
@@ -564,7 +574,7 @@ impl StudioWorker {
         request_id: u64,
         editor_revision: u64,
         source: Arc<str>,
-        mini: bool,
+        language: Language,
         launch: Launch,
         rewind: bool,
         document: u64,
@@ -573,7 +583,7 @@ impl StudioWorker {
             request_id,
             editor_revision,
             source,
-            mini,
+            language,
             launch,
             rewind,
             true,
@@ -588,7 +598,7 @@ impl StudioWorker {
         request_id: u64,
         editor_revision: u64,
         source: Arc<str>,
-        mini: bool,
+        language: Language,
         launch: Launch,
         rewind: bool,
         preview: bool,
@@ -604,7 +614,7 @@ impl StudioWorker {
             editor_revision,
             command_epoch,
             source,
-            mini,
+            language,
             launch,
             rewind,
             preview,
@@ -1555,7 +1565,7 @@ fn process_command(
             editor_revision,
             command_epoch,
             source,
-            mini,
+            language,
             launch,
             rewind,
             preview,
@@ -1623,7 +1633,7 @@ fn process_command(
             if let Launch::Quantised { unit_cycles } = launch
                 && !cancelled()
             {
-                match engine.arm_launch(&source, mini, unit_cycles, rewind) {
+                match engine.arm_launch(&source, language, unit_cycles, rewind) {
                     Ok(Some(info)) => {
                         // A repeat press answered with the launch already in
                         // flight waits for nothing, so it announces no
@@ -1671,7 +1681,7 @@ fn process_command(
             }
             // In wait mode an edit naming sounds still loading keeps the
             // last score playing, and is answered when it lands.
-            if !cancelled() && engine.hold_update(&source, mini, rewind) {
+            if !cancelled() && engine.hold_update(&source, language, rewind) {
                 *armed = Some(ArmedRequest {
                     request_id,
                     editor_revision,
@@ -1687,7 +1697,7 @@ fn process_command(
                     engine.start_next_from_zero();
                 }
                 engine
-                    .evaluate_guarded(&source, mini, cancelled)
+                    .evaluate_guarded(&source, language, cancelled)
                     .map_err(|error| EngineFailure::runtime(&error, true))
             } else {
                 Err(EngineFailure {
@@ -2218,7 +2228,7 @@ mod tests {
             .expect("worker");
             let good = "note('c3').s('sine').fast(8)";
             worker
-                .try_evaluate(1, 1, Arc::from(good), false, Launch::Now, false)
+                .try_evaluate(1, 1, Arc::from(good), Language::Strudel, Launch::Now, false)
                 .unwrap();
             let first = wait_for(&worker, |event| {
                 matches!(
@@ -2270,7 +2280,7 @@ mod tests {
                     2,
                     2,
                     Arc::from("note('d3').s('sine')"),
-                    false,
+                    Language::Strudel,
                     Launch::Now,
                     false,
                 )
@@ -2324,7 +2334,12 @@ mod tests {
             "replacement refused; previous output reopened; refill pending",
         ] {
             let mut engine = super::super::engine::tests::silent_engine_for_output_selection();
-            assert!(engine.arm_launch("~", true, 4.0, false).unwrap().is_some());
+            assert!(
+                engine
+                    .arm_launch("~", Language::Mini, 4.0, false)
+                    .unwrap()
+                    .is_some()
+            );
             let was_playing = engine.is_playing();
             let error = RuntimeError::Audio(message.to_owned());
             let expected = format!("could not switch to requested-output: {error}");
@@ -2360,7 +2375,12 @@ mod tests {
     #[test]
     fn failed_output_recovery_answers_the_cancelled_launch_and_reports_terminal_failure() {
         let mut engine = super::super::engine::tests::silent_engine_for_output_selection();
-        assert!(engine.arm_launch("~", true, 4.0, false).unwrap().is_some());
+        assert!(
+            engine
+                .arm_launch("~", Language::Mini, 4.0, false)
+                .unwrap()
+                .is_some()
+        );
         let mut armed = Some(ArmedRequest {
             request_id: 7,
             editor_revision: 9,
@@ -2424,7 +2444,12 @@ mod tests {
         let refused = || RuntimeError::Audio("recycle refused".to_owned());
         for result in [Ok(()), Err(refused())] {
             let mut engine = super::super::engine::tests::silent_engine_for_output_selection();
-            assert!(engine.arm_launch("~", true, 4.0, false).unwrap().is_some());
+            assert!(
+                engine
+                    .arm_launch("~", Language::Mini, 4.0, false)
+                    .unwrap()
+                    .is_some()
+            );
             let mut armed = Some(ArmedRequest {
                 request_id: 7,
                 editor_revision: 9,
@@ -3128,7 +3153,7 @@ mod tests {
                 editor_revision: 4,
                 command_epoch: 1,
                 source: Arc::<str>::from("note(60)"),
-                mini: false,
+                language: Language::Strudel,
                 launch: Launch::Now,
                 rewind: false,
                 preview: false,
@@ -3162,7 +3187,7 @@ mod tests {
             editor_revision: request_id,
             command_epoch: 0,
             source: Arc::<str>::from(source),
-            mini: false,
+            language: Language::Strudel,
             launch: Launch::Quantised { unit_cycles: 0.25 },
             rewind: true,
             preview: false,
@@ -3729,7 +3754,7 @@ mod tests {
             editor_revision: 1,
             command_epoch: 0,
             source: Arc::from(edit),
-            mini: false,
+            language: Language::Strudel,
             launch: Launch::Now,
             rewind: false,
             preview: false,

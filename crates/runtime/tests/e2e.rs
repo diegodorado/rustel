@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use rustel_audio::DspDispatch;
 use rustel_fraction::Fraction;
 use rustel_runtime::{
-    AccelerationPreference, RuntimeError, ScoreSampleAccess, Session, SessionConfig,
+    AccelerationPreference, Language, RuntimeError, ScoreSampleAccess, Session, SessionConfig,
     score_sample_cache_dir,
 };
 use serde::{Deserialize, Serialize};
@@ -112,6 +112,8 @@ struct Case {
     /// Path below `scores/`, without the extension.
     name: String,
     source: String,
+    /// From the file's extension.
+    language: Language,
     duration: f64,
 }
 
@@ -121,12 +123,21 @@ impl Case {
     }
 }
 
-/// `@duration` out of the file's own header comment.
+/// `@duration` out of the file's own header comment: a `/* */` block, or
+/// `//` or `--` lines for a score in a language without blocks.
 fn header_duration(source: &str, name: &str) -> f64 {
     let duration: f64 = source
         .lines()
         .take_while(|line| !line.contains("*/"))
-        .find_map(|line| line.trim().strip_prefix("@duration ").map(str::trim))
+        .find_map(|line| {
+            let line = line.trim();
+            let line = line
+                .strip_prefix("//")
+                .or_else(|| line.strip_prefix("--"))
+                .unwrap_or(line)
+                .trim_start();
+            line.strip_prefix("@duration ").map(str::trim)
+        })
         .unwrap_or_else(|| panic!("{name} has no @duration in its header"))
         .parse()
         .unwrap_or_else(|e| panic!("{name} has an unreadable @duration: {e}"));
@@ -148,9 +159,9 @@ fn collect(dir: &Path, root: &Path, into: &mut Vec<Case>) {
             collect(&path, root, into);
             continue;
         }
-        if path.extension().is_none_or(|e| e != "strudel") {
+        let Some(language) = Language::of_path(&path) else {
             continue;
-        }
+        };
         let source = std::fs::read_to_string(&path).expect("read score");
         let name = path
             .strip_prefix(root)
@@ -162,6 +173,7 @@ fn collect(dir: &Path, root: &Path, into: &mut Vec<Case>) {
         into.push(Case {
             name,
             source,
+            language,
             duration,
         });
     }
@@ -273,7 +285,7 @@ fn measure(case: &Case, dispatch: DspDispatch) -> Outcome {
     if let Err(e) = session.enable_default_samples() {
         return Outcome::Failed(format!("samples: {e}"));
     }
-    if let Err(e) = session.evaluate(&case.source) {
+    if let Err(e) = session.evaluate_as(&case.source, case.language) {
         return refused("evaluate", e);
     }
 
@@ -624,7 +636,9 @@ fn nested_callback_corpus_events_match_in_every_build_profile() {
                 let expected = golden.get(name).expect(name);
                 let mut session = Session::new().expect("query session");
                 session.set_direct_diagnostic_logging(false);
-                session.evaluate(&case.source).expect(name);
+                session
+                    .evaluate_as(&case.source, case.language)
+                    .expect(name);
                 let haps = session
                     .query(Fraction::ZERO, Fraction::new(QUERY_CYCLES, 1))
                     .expect(name);
@@ -862,6 +876,7 @@ fn a_changed_score_is_caught() {
     let case = Case {
         name: "negative-control".into(),
         source: "/*\n  @duration 2\n*/\ns(\"bd sd hh*4\").note(\"c e g\")".into(),
+        language: Language::Strudel,
         duration: 2.0,
     };
     let Outcome::Measured(reference, _) = measure(&case, dispatch) else {

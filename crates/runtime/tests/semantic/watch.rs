@@ -8,7 +8,7 @@ use rustel_fraction::Fraction;
 #[cfg(feature = "device-audio")]
 use rustel_runtime::TakeoverCut;
 use rustel_runtime::{
-    FileWatch, MAX_WATCH_SOURCE_BYTES, ReloadStatus, Session, WatchLanguage, WatchPoll, WatchTarget,
+    FileWatch, Language, MAX_WATCH_SOURCE_BYTES, ReloadStatus, Session, WatchPoll, WatchTarget,
 };
 
 static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
@@ -100,7 +100,7 @@ impl WatchRig {
             Some(floor) => {
                 rustel_runtime::LiveFileProducer::from_loaded_sources_with_prebake_floor(
                     &score,
-                    WatchLanguage::JavaScript,
+                    Language::Strudel,
                     initial_score,
                     prebake_spec,
                     debounce,
@@ -110,7 +110,7 @@ impl WatchRig {
             }
             None => rustel_runtime::LiveFileProducer::from_loaded_sources(
                 &score,
-                WatchLanguage::JavaScript,
+                Language::Strudel,
                 initial_score,
                 prebake_spec,
                 debounce,
@@ -224,7 +224,7 @@ fn loaded_source_baseline_does_not_swallow_a_save_before_watcher_construction() 
     write(&score, saved);
     let mut watch = FileWatch::from_loaded_source(
         &score,
-        WatchTarget::Score(WatchLanguage::JavaScript),
+        WatchTarget::Score(Language::Strudel),
         loaded,
         DEBOUNCE,
     );
@@ -236,7 +236,7 @@ fn loaded_source_baseline_does_not_swallow_a_save_before_watcher_construction() 
     let WatchPoll::Event(event) = watch.poll(&mut session, DEBOUNCE) else {
         panic!("intervening save did not settle");
     };
-    assert_eq!(event.target, WatchTarget::Score(WatchLanguage::JavaScript));
+    assert_eq!(event.target, WatchTarget::Score(Language::Strudel));
     assert_eq!(event.status, ReloadStatus::Installed);
     assert_eq!(shown(&session), "saved-before-watch");
 }
@@ -274,7 +274,7 @@ fn prebake_watch_mutates_the_heap_without_replacing_the_active_generation() {
         "a prebake-only save rebuilt the current graph"
     );
     session
-        .reload_at("watchHelper()", false, 0.1)
+        .reload_at("watchHelper()", Language::Strudel, 0.1)
         .expect("score rebuild after setup edit");
     assert!(shown(&session).contains("e4"));
 
@@ -300,7 +300,7 @@ fn prebake_watch_mutates_the_heap_without_replacing_the_active_generation() {
         "one failed setup identity was evaluated repeatedly"
     );
     session
-        .reload_at("pure(partialPrebake)", false, 0.2)
+        .reload_at("pure(partialPrebake)", Language::Strudel, 0.2)
         .expect("completed side effect after watched throw");
     assert_eq!(shown(&session), "9");
 }
@@ -375,7 +375,7 @@ fn stop_interrupts_a_runaway_watched_score_promptly() {
     let generation = session.generation();
     let mut watch = FileWatch::from_loaded_source(
         &score,
-        WatchTarget::Score(WatchLanguage::JavaScript),
+        WatchTarget::Score(Language::Strudel),
         initial,
         DEBOUNCE,
     );
@@ -403,7 +403,7 @@ fn stop_interrupts_a_runaway_watched_score_promptly() {
         "watched score waited for the two-second CPU deadline: {:?}",
         started.elapsed()
     );
-    assert_eq!(event.target, WatchTarget::Score(WatchLanguage::JavaScript));
+    assert_eq!(event.target, WatchTarget::Score(Language::Strudel));
     assert_eq!(event.status, ReloadStatus::Rejected);
     assert_eq!(event.error_kind.as_deref(), Some("cancelled"));
     assert_eq!(event.generation_before, generation);
@@ -429,7 +429,7 @@ pure(globalThis.reloadCount)
     session.evaluate(initial).expect("initial evaluation");
     let initial_generation = session.generation();
     assert_eq!(shown(&session), "1");
-    let mut watch = FileWatch::new(&score, WatchLanguage::JavaScript, DEBOUNCE);
+    let mut watch = FileWatch::new(&score, Language::Strudel, DEBOUNCE);
     assert_eq!(
         watch.poll(&mut session, Duration::ZERO),
         WatchPoll::Unchanged,
@@ -489,7 +489,7 @@ fn atomic_save_burst_is_coalesced_and_stop_is_never_cleared() {
     write(&score, "pure('old')");
     let mut session = Session::new().expect("session");
     session.evaluate("pure('old')").expect("initial");
-    let mut watch = FileWatch::new(&score, WatchLanguage::JavaScript, DEBOUNCE);
+    let mut watch = FileWatch::new(&score, Language::Strudel, DEBOUNCE);
     let before = session.generation();
 
     fs::remove_file(&score).expect("atomic-save remove phase");
@@ -536,7 +536,7 @@ fn live_scheduler_replacement_never_delivers_the_old_generation() {
     assert!(old.iter().all(|event| event.value_show == "old"));
 
     let new_generation = session
-        .reload_at("pure('new').fast(4)", false, 0.1)
+        .reload_at("pure('new').fast(4)", Language::Strudel, 0.1)
         .expect("reload");
     assert_eq!(new_generation, old_generation + 1);
     // Reloads keep the timeline fixed: the replacement's first event lands on
@@ -549,7 +549,9 @@ fn live_scheduler_replacement_never_delivers_the_old_generation() {
     assert!(new.iter().all(|event| event.generation == new_generation));
     assert!(new.iter().all(|event| event.value_show == "new"));
 
-    let error = session.reload_at("pure(", false, 0.2).unwrap_err();
+    let error = session
+        .reload_at("pure(", Language::Strudel, 0.2)
+        .unwrap_err();
     assert_eq!(error.kind(), "evaluation");
     assert_eq!(session.generation(), new_generation);
     // Grid beats land every 0.5 s here; the previous drain consumed 0.5 s,
@@ -570,7 +572,7 @@ fn direct_reload_does_not_restart_a_stopped_transport() {
     session.evaluate("pure('old')").expect("initial");
     session.transport().stop();
     session
-        .reload_at("pure('new')", false, 0.25)
+        .reload_at("pure('new')", Language::Strudel, 0.25)
         .expect("reload while stopped");
     assert!(
         session.transport().is_stopped(),
@@ -588,7 +590,7 @@ fn watched_source_size_is_bounded_before_evaluation() {
     let mut session = Session::new().expect("session");
     session.evaluate("pure('old')").expect("initial");
     let generation = session.generation();
-    let mut watch = FileWatch::new(&score, WatchLanguage::JavaScript, DEBOUNCE);
+    let mut watch = FileWatch::new(&score, Language::Strudel, DEBOUNCE);
 
     let file = File::create(&score).expect("replace score with sparse oversized file");
     file.set_len(MAX_WATCH_SOURCE_BYTES + 1)
@@ -667,7 +669,7 @@ fn debounce_wall_time_does_not_become_the_live_scheduler_clock() {
     session
         .evaluate("pure('old').fast(4)")
         .expect("initial evaluation");
-    let mut watch = FileWatch::new(&score, WatchLanguage::JavaScript, DEBOUNCE);
+    let mut watch = FileWatch::new(&score, Language::Strudel, DEBOUNCE);
 
     write(&score, "pure('new').fast(4)");
     assert_eq!(
@@ -714,7 +716,7 @@ fn live_scheduler_emits_generation_tagged_pod_audio_through_lookahead() {
     }));
 
     let next_generation = session
-        .reload_at(r#"note("g4").fast(4)"#, false, 0.25)
+        .reload_at(r#"note("g4").fast(4)"#, Language::Strudel, 0.25)
         .expect("reload audio pattern");
     let replacement = session
         .schedule_audio_at(0.25, SAMPLE_RATE)
@@ -746,7 +748,7 @@ fn continuous_unwatched_playback_never_applies_file_changes() {
     let generation = session.generation();
     let mut producer = LiveFileProducer::from_loaded_sources(
         &score,
-        WatchLanguage::JavaScript,
+        Language::Strudel,
         source,
         Some((prebake.clone(), setup.to_string())),
         Duration::from_millis(1),
@@ -792,7 +794,7 @@ fn continuous_unwatched_playback_never_applies_file_changes() {
         "unwatched playback emitted a replacement generation"
     );
     session
-        .reload_at("unwatchedHelper()", false, 1.2)
+        .reload_at("unwatchedHelper()", Language::Strudel, 1.2)
         .expect("manual score rebuild after unwatched steps");
     let helper = session
         .query(Fraction::ZERO, Fraction::ONE)
@@ -828,7 +830,7 @@ fn coordinated_live_watch_runs_prebake_first_without_false_cutovers() {
     let initial_generation = session.generation();
     let mut producer = LiveFileProducer::from_loaded_sources(
         &score,
-        WatchLanguage::JavaScript,
+        Language::Strudel,
         initial_score,
         Some((prebake.clone(), initial_prebake.to_string())),
         DEBOUNCE,
@@ -1073,10 +1075,7 @@ fn coordinated_live_watch_runs_prebake_first_without_false_cutovers() {
         panic!("simultaneous score did not install: {installed:?}");
     };
     assert_eq!(prebake_event.target, WatchTarget::Prebake);
-    assert_eq!(
-        score_event.target,
-        WatchTarget::Score(WatchLanguage::JavaScript)
-    );
+    assert_eq!(score_event.target, WatchTarget::Score(Language::Strudel));
     assert_eq!(published, [score_generation + 1]);
     assert_eq!(session.generation(), score_generation + 1);
     let current = session
@@ -1132,7 +1131,7 @@ fn coordinated_live_watch_runs_prebake_first_without_false_cutovers() {
     assert_eq!(stopped.pending, 0);
     session.transport().start();
     session
-        .reload_at("liveHelper()", false, 0.1)
+        .reload_at("liveHelper()", Language::Strudel, 0.1)
         .expect("manual rebuild after Stop");
     let after_stop = session
         .query(Fraction::ZERO, Fraction::ONE)
@@ -1562,7 +1561,7 @@ fn async_prebake_runs_before_the_retained_score_and_recovers_after_rejection() {
     );
     assert_eq!(rig.session.generation(), rig.generation + 1);
     rig.session
-        .reload_at("pure(correctedPrefix)", false, 0.081)
+        .reload_at("pure(correctedPrefix)", Language::Strudel, 0.081)
         .expect("score observes same-heap async recovery state");
     assert_eq!(rig.query_shows(), ["2"]);
 }
@@ -1661,7 +1660,11 @@ fn first_ready_setup_waits_for_one_real_continuation_sample() {
         "warmed setup",
     );
     rig.session
-        .reload_at("stack(warmHelper(), pure(warmRuns))", false, 0.003)
+        .reload_at(
+            "stack(warmHelper(), pure(warmRuns))",
+            Language::Strudel,
+            0.003,
+        )
         .expect("score using warmed setup");
     let current = rig.query_shows();
     assert!(current.iter().any(|show| show.contains("g4")));
@@ -1731,7 +1734,7 @@ fn watched_setup_budget_includes_observed_product_continuation_high_water() {
     session.evaluate(initial_score).expect("initial score");
     let mut producer = LiveFileProducer::from_loaded_sources_with_prebake_floor(
         &score,
-        WatchLanguage::JavaScript,
+        Language::Strudel,
         initial_score,
         Some((prebake.clone(), initial_setup.to_string())),
         Duration::from_millis(10),
@@ -1844,7 +1847,7 @@ fn watched_setup_budget_includes_observed_product_continuation_high_water() {
     session
         .reload_at(
             "stack(highWaterHelper(), pure(highWaterRuns))",
-            false,
+            Language::Strudel,
             0.433,
         )
         .expect("score using high-water setup");
@@ -2197,7 +2200,7 @@ fn product_step_resamples_the_audio_clock_after_setup_before_score_cutover() {
     let old_generation = session.generation();
     let mut producer = LiveFileProducer::from_loaded_sources_with_prebake_floor(
         &score,
-        WatchLanguage::JavaScript,
+        Language::Strudel,
         initial_score,
         Some((prebake.clone(), initial_setup.to_string())),
         DEBOUNCE,
@@ -2316,9 +2319,8 @@ fn live_producer_repeated_edit_soak_keeps_one_heap_and_exact_generations() {
     let mut session = Session::new().expect("session");
     session.evaluate(&initial).expect("initial evaluation");
     let generation = AtomicU64::new(session.generation());
-    let mut producer =
-        LiveFileProducer::new(&score, WatchLanguage::JavaScript, DEBOUNCE, WATCH_POLL)
-            .expect("live producer");
+    let mut producer = LiveFileProducer::new(&score, Language::Strudel, DEBOUNCE, WATCH_POLL)
+        .expect("live producer");
     let mut observed = Duration::ZERO;
     let mut schedule_now = 0.0;
     let mut cutovers = Vec::new();
@@ -2537,9 +2539,8 @@ fn assembled_live_route_survives_two_valid_saves_one_invalid_and_backpressure() 
         "pure initial graph became impure"
     );
     let initial_generation = session.generation();
-    let mut producer =
-        LiveFileProducer::new(&score, WatchLanguage::JavaScript, DEBOUNCE, WATCH_POLL)
-            .expect("live producer");
+    let mut producer = LiveFileProducer::new(&score, Language::Strudel, DEBOUNCE, WATCH_POLL)
+        .expect("live producer");
     // Deliberately tiny: the first horizon cannot fit, so the production
     // producer must retain exactly one bounded batch and retry it.
     let ring = rustel_audio::Ring::new(2);
@@ -3118,7 +3119,7 @@ fn exercise_post_backlog_clock(watched: bool) -> BacklogClockOutcome {
     session.evaluate(source).expect("initial score");
     let mut producer = LiveFileProducer::from_loaded_sources_with_prebake_floor(
         &score,
-        WatchLanguage::JavaScript,
+        Language::Strudel,
         source,
         None,
         Duration::ZERO,
@@ -3290,7 +3291,7 @@ fn initial_impure_prefill_works_once_then_steady_state_requires_real_cover() {
     assert!(session.active_needs_host(), "fixture must enter QuickJS");
     let mut producer = LiveFileProducer::from_loaded_sources_with_prebake_floor(
         &score,
-        WatchLanguage::JavaScript,
+        Language::Strudel,
         source,
         None,
         Duration::ZERO,
@@ -3370,7 +3371,7 @@ fn watched_tempo_commit_reaches_the_consumer_and_rejection_keeps_that_clock() {
     let mut cutovers = Vec::new();
     let mut producer = LiveFileProducer::from_loaded_sources_with_prebake_floor(
         &score,
-        WatchLanguage::JavaScript,
+        Language::Strudel,
         initial,
         None,
         Duration::ZERO,
@@ -3726,7 +3727,7 @@ fn replacement_query_refusal_rolls_back_and_publishes_before_recovery_push() {
     let old_generation = session.generation();
     let mut producer = LiveFileProducer::from_loaded_sources_with_prebake_floor(
         &score,
-        WatchLanguage::JavaScript,
+        Language::Strudel,
         initial,
         None,
         Duration::ZERO,
@@ -3871,7 +3872,7 @@ fn silent_impure_replacement_still_publishes_its_generation_once() {
     let old_generation = session.generation();
     let mut producer = LiveFileProducer::from_loaded_sources_with_prebake_floor(
         &score,
-        WatchLanguage::JavaScript,
+        Language::Strudel,
         initial,
         None,
         Duration::ZERO,
@@ -3969,7 +3970,7 @@ fn pure_silence_refills_host_free_even_when_no_js_budget_is_affordable() {
     assert!(!session.active_needs_host());
     let mut producer = LiveFileProducer::from_loaded_sources_with_prebake_floor(
         &score,
-        WatchLanguage::JavaScript,
+        Language::Strudel,
         "silence",
         None,
         Duration::ZERO,
@@ -4017,7 +4018,7 @@ fn failed_replacement_conversion_rolls_back_to_the_audible_score() {
     let actions = RefCell::new(Vec::new());
     let mut producer = LiveFileProducer::from_loaded_sources_with_prebake_floor(
         &score,
-        WatchLanguage::JavaScript,
+        Language::Strudel,
         initial,
         None,
         Duration::ZERO,
@@ -4192,7 +4193,7 @@ fn watched_external_only_replacement_cuts_over_and_retains_its_intents() {
     let device_generation = Cell::new(audible_generation);
     let mut producer = LiveFileProducer::from_loaded_sources_with_prebake_floor(
         &score,
-        WatchLanguage::JavaScript,
+        Language::Strudel,
         initial,
         None,
         Duration::ZERO,
@@ -4279,7 +4280,7 @@ fn deferred_score_and_prebake_reports_survive_query_refusal_and_stop_exactly_onc
     let generation = session.generation();
     let mut producer = LiveFileProducer::from_loaded_sources_with_prebake_floor(
         &score,
-        WatchLanguage::JavaScript,
+        Language::Strudel,
         initial_score,
         Some((prebake.clone(), initial_setup.to_string())),
         Duration::ZERO,
@@ -4421,7 +4422,7 @@ fn a_pending_rollback_cutover_rejects_a_generation_mismatch() {
     let initial_generation = session.generation();
     let mut producer = LiveFileProducer::from_loaded_sources_with_prebake_floor(
         &score,
-        WatchLanguage::JavaScript,
+        Language::Strudel,
         initial,
         None,
         Duration::ZERO,
@@ -4465,7 +4466,7 @@ fn a_pending_rollback_cutover_rejects_a_generation_mismatch() {
     assert_eq!(output.device().generation(), initial_generation);
 
     let external_generation = session
-        .reload_at("note('a4').fast(8)", false, now + 0.1)
+        .reload_at("note('a4').fast(8)", Language::Strudel, now + 0.1)
         .expect("external Session replacement");
     assert_eq!(external_generation, pending_generation + 1);
     let mismatch_clock_calls = Cell::new(0usize);
@@ -4539,7 +4540,7 @@ fn swapping_a_beat_at_the_same_tempo_keeps_the_grid() {
     // boundary, and while the outgoing pattern is still sounding.
     let swap_at = beat * 2.5;
     session
-        .reload_at(r#"s("snare*4")"#, false, swap_at)
+        .reload_at(r#"s("snare*4")"#, Language::Strudel, swap_at)
         .expect("live swap");
 
     // Walk the clock forward: one call at the swap instant sees nothing,

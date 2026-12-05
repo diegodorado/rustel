@@ -484,7 +484,7 @@ impl Session {
         self.panic_if_injected(SessionPanicPoint::Evaluation);
         let settings =
             (!self.core_settings_owned).then(|| self.js.snapshot_ambient_runtime_settings());
-        let parsed = || rustel_mini::mini(source);
+        let parsed = || mini_score(source);
         let pattern = match settings.as_ref() {
             Some(settings) => settings.with(parsed),
             None => self.js.with_runtime_settings(parsed),
@@ -494,7 +494,7 @@ impl Session {
         // and publishes a takeover cursor. `set_pattern_at` alone re-anchors
         // at (now, queried_to) and leaves takeover at 0 - a dropped bar.
         self.install_evaluated_score(
-            EvaluatedScore::MiniFallback(pattern),
+            EvaluatedScore::Native(pattern, Language::Mini),
             source,
             now,
             restart_transport,
@@ -502,22 +502,22 @@ impl Session {
         )
     }
 
-    /// Transpile and evaluate a JavaScript score. Falls back to Rust mini when
-    /// the JS host cannot install an active graph for the source. The two-second
-    /// limit covers synchronous QuickJS score execution; transpilation and the
-    /// Rust mini fallback are explicitly outside that deadline.
+    /// Transpile and evaluate a Strudel score. The two-second limit covers
+    /// synchronous QuickJS score execution; transpilation is outside it.
     pub fn evaluate(&mut self, source: &str) -> Result<(), RuntimeError> {
-        self.evaluate_cancellable(source, &NEVER_CANCELLED)
+        self.evaluate_as(source, Language::Strudel)
     }
 
-    /// The product-facing score evaluator with caller-owned cancellation.
-    ///
-    /// A typed deadline or cancellation is returned directly and can never be
-    /// reclassified as a mini parse attempt. Only an ordinary JavaScript
-    /// message keeps the compatibility fallback used by [`Session::evaluate`].
+    /// Evaluate a score written in `language`.
+    pub fn evaluate_as(&mut self, source: &str, language: Language) -> Result<(), RuntimeError> {
+        self.evaluate_cancellable(source, language, &NEVER_CANCELLED)
+    }
+
+    /// Evaluate a score in `language`, with caller-owned cancellation.
     pub fn evaluate_cancellable(
         &mut self,
         source: &str,
+        language: Language,
         cancellation: &AtomicBool,
     ) -> Result<(), RuntimeError> {
         self.evaluate_at_cancellable(
@@ -527,30 +527,7 @@ impl Session {
             SCORE_CPU_BUDGET,
             cancellation,
             NoPatternPolicy::InstallSilence,
-            true,
-        )
-    }
-
-    /// Evaluate a score once for validation, refusing the mini-notation
-    /// compatibility fallback that [`Session::evaluate_cancellable`] uses to
-    /// recover a failed JavaScript evaluation by re-parsing the source as
-    /// bare mini-notation.
-    ///
-    /// Used by `check` and `query` so unresolved names and thrown errors remain
-    /// validation failures instead of becoming notes in a mini pattern.
-    pub fn evaluate_no_fallback_cancellable(
-        &mut self,
-        source: &str,
-        cancellation: &AtomicBool,
-    ) -> Result<(), RuntimeError> {
-        self.evaluate_at_cancellable(
-            source,
-            0.0,
-            true,
-            SCORE_CPU_BUDGET,
-            cancellation,
-            NoPatternPolicy::InstallSilence,
-            false,
+            language,
         )
     }
 
@@ -563,6 +540,7 @@ impl Session {
     pub fn evaluate_playable_cancellable(
         &mut self,
         source: &str,
+        language: Language,
         cancellation: &AtomicBool,
     ) -> Result<(), RuntimeError> {
         if source.trim().is_empty() {
@@ -575,14 +553,10 @@ impl Session {
             SCORE_CPU_BUDGET,
             cancellation,
             NoPatternPolicy::Reject,
-            true,
+            language,
         )
     }
 
-    /// `allow_mini_fallback` is a separate argument, not derived from
-    /// `restart_transport`, so [`Session::evaluate_no_fallback_cancellable`]
-    /// can refuse the fallback on the same restart-transport path an ordinary
-    /// one-shot evaluation uses.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn evaluate_at_cancellable(
         &mut self,
@@ -592,8 +566,11 @@ impl Session {
         budget: Duration,
         cancellation: &AtomicBool,
         no_pattern: NoPatternPolicy,
-        allow_mini_fallback: bool,
+        language: Language,
     ) -> Result<(), RuntimeError> {
+        if language == Language::Mini {
+            return self.evaluate_mini_at(source, now, restart_transport);
+        }
         self.with_panic_recovery(now, |session| {
             session.evaluate_at_cancellable_guarded(
                 source,
@@ -602,7 +579,7 @@ impl Session {
                 budget,
                 cancellation,
                 no_pattern,
-                allow_mini_fallback,
+                language,
             )
         })
     }
@@ -616,7 +593,7 @@ impl Session {
         budget: Duration,
         cancellation: &AtomicBool,
         no_pattern: NoPatternPolicy,
-        allow_mini_fallback: bool,
+        language: Language,
     ) -> Result<(), RuntimeError> {
         // A restarting score reads cycle 0 while it evaluates. A candidate
         // that fails leaves the score that keeps playing holding the window
@@ -630,7 +607,7 @@ impl Session {
             source,
             budget,
             cancellation,
-            allow_mini_fallback,
+            language,
             no_pattern,
         ) {
             Ok(evaluated) => evaluated,
@@ -652,14 +629,14 @@ impl Session {
         source: &str,
         budget: Duration,
         cancellation: &AtomicBool,
-        allow_mini_fallback: bool,
+        language: Language,
         no_pattern: NoPatternPolicy,
     ) -> Result<EvaluatedScore, RuntimeError> {
         self.evaluate_score_cancellable_seeded(
             source,
             budget,
             cancellation,
-            allow_mini_fallback,
+            language,
             no_pattern,
             None,
         )
@@ -689,7 +666,7 @@ impl Session {
         source: &str,
         budget: Duration,
         cancellation: &AtomicBool,
-        allow_mini_fallback: bool,
+        language: Language,
         no_pattern: NoPatternPolicy,
         seed: Option<ScoreSeed<'_>>,
     ) -> Result<EvaluatedScore, RuntimeError> {
@@ -711,14 +688,7 @@ impl Session {
         let evaluated = self
             .load_script_imports(source, Some(cancellation), ImportScope::Score)
             .and_then(|()| {
-                self.evaluate_loaded_score(
-                    source,
-                    budget,
-                    cancellation,
-                    allow_mini_fallback,
-                    no_pattern,
-                    seed,
-                )
+                self.evaluate_loaded_score(source, budget, cancellation, language, no_pattern, seed)
             });
         if evaluated.is_err() {
             // The playing score keeps the names of its own imports.
@@ -733,7 +703,7 @@ impl Session {
         source: &str,
         budget: Duration,
         cancellation: &AtomicBool,
-        allow_mini_fallback: bool,
+        language: Language,
         no_pattern: NoPatternPolicy,
         seed: Option<ScoreSeed<'_>>,
     ) -> Result<EvaluatedScore, RuntimeError> {
@@ -766,14 +736,17 @@ impl Session {
             self.lanes.is_unlabeled_clean() || self.lanes.is_single_unlabeled_clean();
         #[cfg(not(feature = "vst"))]
         let unlabeled_clean = true;
-        if self.score_engine == Some(ScoreEngine::Native)
+        // Only a Strudel text is the native score's: the same text in another
+        // language is read again.
+        if language == Language::Strudel
+            && self.score_engine == Some(ScoreEngine::Native)
             && live_numbers_slice.is_empty()
             && seed.is_none()
             && same_vst_state
             && !self.csound_made()
             && !budget.is_zero()
             && !cancellation.load(std::sync::atomic::Ordering::Relaxed)
-            && (self.last_source.as_deref() == Some(source) || unlabeled_clean)
+            && (self.last_text() == Some(source) || unlabeled_clean)
             && let Some((pattern, cps, settings)) = self.js.try_reuse_native_score(source)
         {
             #[cfg(feature = "hydra")]
@@ -790,10 +763,11 @@ impl Session {
                 effects,
                 settings,
                 csound,
+                language,
             });
         }
         #[cfg_attr(not(feature = "vst"), allow(unused_mut))]
-        let mut read = if live_numbers_slice.is_empty() {
+        let mut read = if live_numbers_slice.is_empty() && language == Language::Strudel {
             rustel_score::read(source, rustel_transpiler::call_form)
         } else {
             None
@@ -830,9 +804,11 @@ impl Session {
                 ..TranspileOptions::default()
             });
         #[cfg(feature = "vst")]
-        let use_default_options = lane_numbers.is_empty() && live_numbers_slice.is_empty();
+        let use_default_options = lane_numbers.is_empty()
+            && live_numbers_slice.is_empty()
+            && language == Language::Strudel;
         #[cfg(not(feature = "vst"))]
-        let use_default_options = live_numbers_slice.is_empty();
+        let use_default_options = live_numbers_slice.is_empty() && language == Language::Strudel;
         let custom_options = (!use_default_options).then(|| TranspileOptions {
             // The editor lists the leaves with its own layout pass.
             list_mini_leaves: false,
@@ -844,6 +820,7 @@ impl Session {
                 .iter()
                 .map(|number| number.literal.clone())
                 .collect(),
+            language,
             ..TranspileOptions::default()
         });
         let options: &TranspileOptions = custom_options
@@ -884,6 +861,9 @@ impl Session {
                     before.filter(|byte| **byte == b'\n').count() + 1
                 };
                 let line = match &read {
+                    // A score in another language runs on the script engine
+                    // as a whole, not from one line on.
+                    None if language != Language::Strudel => None,
                     None => rustel_score::left_at(source, rustel_transpiler::call_form),
                     Some(_) => self.js.native_left().map(line_of),
                 };
@@ -963,14 +943,12 @@ impl Session {
                         effects,
                         settings,
                         csound,
+                        language,
                     }),
                     None if no_pattern == NoPatternPolicy::Reject => Err(RuntimeError::NoPattern),
-                    None if allow_mini_fallback => {
-                        self.evaluate_with_fallback(source, "active pattern missing after eval")
-                    }
                     // Commenting out every pattern mutes the score instead of
                     // retaining the previous part.
-                    None => Ok(EvaluatedScore::MiniFallback(rustel_core::silence())),
+                    None => Ok(EvaluatedScore::Native(rustel_core::silence(), language)),
                 }
             }
             // Same rule on the live path, which does not allow the fallback:
@@ -987,7 +965,7 @@ impl Session {
                         self.stage_hydra_close_when_unstaged();
                         // A mute draws nothing: stage the close, because the arm that
                         // stages the recording was never reached by a failed evaluation.
-                        Ok(EvaluatedScore::MiniFallback(rustel_core::silence()))
+                        Ok(EvaluatedScore::Native(rustel_core::silence(), language))
                     }
                 }
             }
@@ -1004,49 +982,9 @@ impl Session {
                     "the score ends on a function, not a pattern - call it (for example .noise(0.5)) or end on a pattern".into(),
                 ))
             }
-            Err(rustel_jsruntime::QueryError::Message(message)) if allow_mini_fallback => {
-                // Cancellation must stop evaluation without retrying through
-                // the native parser, which would delay the caller's stop.
-                if cancellation.load(std::sync::atomic::Ordering::Relaxed) {
-                    return Err(RuntimeError::Cancelled);
-                }
-                self.evaluate_with_fallback(source, &message)
-            }
             Err(rustel_jsruntime::QueryError::Policy(message)) => Err(RuntimeError::Js(message)),
             Err(rustel_jsruntime::QueryError::Limit(limit)) => Err(limit.into()),
             Err(rustel_jsruntime::QueryError::Message(message)) => Err(RuntimeError::Js(message)),
-        }
-    }
-
-    fn evaluate_with_fallback(
-        &mut self,
-        source: &str,
-        js_err: &str,
-    ) -> Result<EvaluatedScore, RuntimeError> {
-        // A score with no pattern installs silence, allowing a live edit to
-        // mute the current part by commenting it out.
-        if Self::score_holds_no_pattern_message(source, js_err).is_some() {
-            #[cfg(feature = "hydra")]
-            self.stage_hydra_close_when_unstaged();
-            return Ok(EvaluatedScore::MiniFallback(rustel_core::silence()));
-        }
-        if let Some(mini_src) = extract_mini_fallback(source) {
-            match self
-                .js
-                .with_runtime_settings(|| rustel_mini::mini(&mini_src))
-            {
-                Ok(pattern) => {
-                    #[cfg(feature = "hydra")]
-                    self.stage_hydra_close_when_unstaged();
-
-                    Ok(EvaluatedScore::MiniFallback(pattern))
-                }
-                Err(mini_err) => Err(RuntimeError::Message(format!(
-                    "javascript eval failed ({js_err}); mini fallback also failed ({mini_err})"
-                ))),
-            }
-        } else {
-            Err(RuntimeError::Js(js_err.to_string()))
         }
     }
 
@@ -1197,7 +1135,7 @@ impl Session {
     ) -> Option<f64> {
         let cps = match evaluated {
             EvaluatedScore::JavaScript { effects, .. } => effects.cps.unwrap_or(fallback_cps),
-            EvaluatedScore::MiniFallback(_) => fallback_cps,
+            EvaluatedScore::Native(..) => fallback_cps,
         };
         (cps.is_finite() && cps > 0.0).then_some(cps)
     }
@@ -1212,7 +1150,7 @@ impl Session {
         #[cfg(any(test, feature = "test-support"))]
         self.panic_if_injected(SessionPanicPoint::ReplacementProbe);
         let pattern = match evaluated {
-            EvaluatedScore::JavaScript { pattern, .. } | EvaluatedScore::MiniFallback(pattern) => {
+            EvaluatedScore::JavaScript { pattern, .. } | EvaluatedScore::Native(pattern, _) => {
                 pattern
             }
         };
@@ -1229,7 +1167,7 @@ impl Session {
         }
         let (settings, uses_js_host) = match evaluated {
             EvaluatedScore::JavaScript { settings, .. } => (Some(settings), true),
-            EvaluatedScore::MiniFallback(_) => (candidate_settings, false),
+            EvaluatedScore::Native(..) => (candidate_settings, false),
         };
         let realtime_cps = (replacing_active && enforce_realtime_throughput)
             .then(|| Self::evaluated_realtime_cps(evaluated, self.scheduler.cps()))
@@ -1256,6 +1194,11 @@ impl Session {
         candidate_settings: Option<RuntimeSettings>,
         replacement_min_headroom: Duration,
     ) -> Result<(), RuntimeError> {
+        let language = match &evaluated {
+            EvaluatedScore::JavaScript { language, .. } | EvaluatedScore::Native(_, language) => {
+                *language
+            }
+        };
         // Each installed score reports its missing inputs, its loading samples
         // and its plugin lines afresh. Both JavaScript and mini installs pass
         // through this point.
@@ -1407,6 +1350,7 @@ impl Session {
                 mut effects,
                 settings,
                 csound,
+                language: _,
             } => {
                 // The bounded host publishes the active graph only after
                 // construction succeeds. The scheduler generation follows
@@ -1503,7 +1447,7 @@ impl Session {
                 }
                 Some((samples, bank_aliases, preload))
             }
-            EvaluatedScore::MiniFallback(pattern) => {
+            EvaluatedScore::Native(pattern, _) => {
                 self.score_theme = None;
                 self.install_pattern_at(
                     pattern,
@@ -1594,7 +1538,7 @@ impl Session {
         if let Some((samples, bank_aliases, preload)) = accepted_sample_effects {
             self.apply_sample_effects(samples, bank_aliases, preload);
         }
-        if self.last_source.as_deref() != Some(source) {
+        if self.last_text() != Some(source) {
             #[cfg(feature = "midi")]
             {
                 self.midi_oversized_route_reported = false;
@@ -1613,19 +1557,19 @@ impl Session {
         }
         // One handle of the text serves the replay of this session and the
         // memo of the next native build of it.
-        self.last_source = Some(
-            self.js
-                .native_source_text()
-                .filter(|kept| {
-                    if self.js.evaluated_natively() && kept.len() == source.len() {
-                        debug_assert_eq!(kept.as_ref(), source);
-                        true
-                    } else {
-                        kept.as_ref() == source
-                    }
-                })
-                .unwrap_or_else(|| Arc::from(source)),
-        );
+        let text = self
+            .js
+            .native_source_text()
+            .filter(|kept| {
+                if self.js.evaluated_natively() && kept.len() == source.len() {
+                    debug_assert_eq!(kept.as_ref(), source);
+                    true
+                } else {
+                    kept.as_ref() == source
+                }
+            })
+            .unwrap_or_else(|| Arc::from(source));
+        self.last_source = Some((text, language));
         #[cfg(feature = "device-audio")]
         {
             self.installed_cycle = self.evaluated_cycle;
@@ -1641,7 +1585,7 @@ impl Session {
         // a first score starts with no lead.
         #[cfg(feature = "vst")]
         {
-            if let Some(shared) = self.last_source.as_ref() {
+            if let Some((shared, _)) = self.last_source.as_ref() {
                 self.lanes.install_shared(shared);
             } else {
                 self.lanes.install(source);
@@ -2055,13 +1999,13 @@ impl Session {
                 self.generation()
             )));
         }
-        let Some(source) = self.last_source.clone() else {
+        let Some((source, language)) = self.last_source.clone() else {
             return Ok(None);
         };
         Ok(Some(AudibleSource {
             generation,
             source,
-            mini: self.last_path == EvaluateSource::MiniRust,
+            language,
             settings: self.js.snapshot_published_runtime_settings(),
             csound: self.csound_snapshot(),
             cps: self.scheduler.cps(),
@@ -2136,7 +2080,7 @@ impl Session {
         self.lanes.set_reading(previous.document);
         let attempt = self.evaluate_live_score_cancellable_seeded(
             &previous.source,
-            previous.mini,
+            previous.language,
             Duration::from_millis(1),
             cancellation,
             clock,
@@ -2180,7 +2124,7 @@ impl Session {
     pub(crate) fn evaluate_live_score_cancellable<F>(
         &mut self,
         source: &str,
-        mini: bool,
+        language: Language,
         continuation_reserve: Duration,
         cancellation: &AtomicBool,
         clock: F,
@@ -2194,7 +2138,7 @@ impl Session {
         }
         self.evaluate_live_score_cancellable_seeded(
             source,
-            mini,
+            language,
             continuation_reserve,
             cancellation,
             clock,
@@ -2206,7 +2150,7 @@ impl Session {
     fn evaluate_live_score_cancellable_seeded<F>(
         &mut self,
         source: &str,
-        mini: bool,
+        language: Language,
         continuation_reserve: Duration,
         cancellation: &AtomicBool,
         mut clock: F,
@@ -2221,7 +2165,7 @@ impl Session {
             let mut next_clock = || first_clock.take().unwrap_or_else(&mut clock);
             session.evaluate_live_score_cancellable_seeded_guarded(
                 source,
-                mini,
+                language,
                 continuation_reserve,
                 cancellation,
                 &mut next_clock,
@@ -2235,13 +2179,13 @@ impl Session {
     fn evaluate_live_score_cancellable_seeded_guarded(
         &mut self,
         source: &str,
-        mini: bool,
+        language: Language,
         continuation_reserve: Duration,
         cancellation: &AtomicBool,
         clock: &mut dyn FnMut() -> f64,
         seed: Option<ScoreSeed<'_>>,
     ) -> Result<LiveScoreAttempt, RuntimeError> {
-        if mini {
+        if language == Language::Mini {
             if cancellation.load(std::sync::atomic::Ordering::Relaxed) {
                 return Err(RuntimeError::Cancelled);
             }
@@ -2253,7 +2197,7 @@ impl Session {
                 None => None,
             };
             let evaluation_started = Instant::now();
-            let parsed = || rustel_mini::mini(source);
+            let parsed = || mini_score(source);
             let pattern = match settings.as_ref() {
                 Some(settings) => settings.with(parsed),
                 None => self.js.with_runtime_settings(parsed),
@@ -2269,7 +2213,7 @@ impl Session {
                 None => None,
             };
             self.install_evaluated_score_with_clock(
-                EvaluatedScore::MiniFallback(pattern),
+                EvaluatedScore::Native(pattern, Language::Mini),
                 source,
                 None,
                 false,
@@ -2292,14 +2236,14 @@ impl Session {
             source,
             budget,
             cancellation,
-            false,
+            language,
             NoPatternPolicy::InstallSilence,
             seed,
         );
         self.record_producer_phase(ProducerPhase::Evaluation, evaluation_started.elapsed());
         let evaluated = evaluated?;
         let csound = match (&evaluated, seed) {
-            (EvaluatedScore::MiniFallback(_), Some((_, snapshot, _))) => {
+            (EvaluatedScore::Native(..), Some((_, snapshot, _))) => {
                 self.csound_stage_from(snapshot, &[])?
             }
             _ => None,
@@ -2333,8 +2277,13 @@ impl Session {
     ///
     /// The score never waits for its plugin copies, and gives no plugin copy
     /// a new try: see `Session::reload_live`.
-    pub fn reload_at(&mut self, source: &str, mini: bool, now: f64) -> Result<u64, RuntimeError> {
-        self.reload_at_cancellable(source, mini, now, &NEVER_CANCELLED)
+    pub fn reload_at(
+        &mut self,
+        source: &str,
+        language: Language,
+        now: f64,
+    ) -> Result<u64, RuntimeError> {
+        self.reload_at_cancellable(source, language, now, &NEVER_CANCELLED)
     }
 
     /// Rebase the running transport so cycle zero is at `now`, without
@@ -2383,12 +2332,17 @@ impl Session {
     }
 
     /// Reload the score, then restart its timeline at cycle zero at `now`.
-    pub fn restart_at(&mut self, source: &str, mini: bool, now: f64) -> Result<u64, RuntimeError> {
+    pub fn restart_at(
+        &mut self,
+        source: &str,
+        language: Language,
+        now: f64,
+    ) -> Result<u64, RuntimeError> {
         // The score starts the new timeline, so `getTime()` reads its cycle 0
         // while it evaluates. A candidate that fails leaves the running
         // timeline playing, and its window comes back until one restarts.
         let prior_window = self.newest_window.take();
-        let generation = match self.reload_at(source, mini, now) {
+        let generation = match self.reload_at(source, language, now) {
             Ok(generation) => generation,
             Err(error) => {
                 self.newest_window = prior_window;
@@ -2403,10 +2357,10 @@ impl Session {
     pub fn reload_continuous_at(
         &mut self,
         source: &str,
-        mini: bool,
+        language: Language,
         now: f64,
     ) -> Result<u64, RuntimeError> {
-        self.reload_continuous_with_lead(source, mini, now, 0.0)
+        self.reload_continuous_with_lead(source, language, now, 0.0)
     }
 
     /// [`Self::reload_continuous_at`] whose re-query cursor starts
@@ -2417,13 +2371,13 @@ impl Session {
     pub fn reload_continuous_with_lead(
         &mut self,
         source: &str,
-        mini: bool,
+        language: Language,
         now: f64,
         schedule_lead: f64,
     ) -> Result<u64, RuntimeError> {
         // The common install path preserves continuity for every live reload.
         self.set_schedule_lead(schedule_lead);
-        self.reload_at(source, mini, now)
+        self.reload_at(source, language, now)
     }
 
     /// Cancellable form used by the reusable file watcher.
@@ -2438,7 +2392,7 @@ impl Session {
     pub fn reload_at_cancellable(
         &mut self,
         source: &str,
-        mini: bool,
+        language: Language,
         now: f64,
         cancellation: &AtomicBool,
     ) -> Result<u64, RuntimeError> {
@@ -2447,7 +2401,7 @@ impl Session {
                 "reload clock must be a finite non-negative number, got {now}"
             )));
         }
-        let result = if mini {
+        let result = if language == Language::Mini {
             self.evaluate_mini_at(source, now, false)
         } else {
             self.evaluate_at_cancellable(
@@ -2457,7 +2411,7 @@ impl Session {
                 SCORE_CPU_BUDGET,
                 cancellation,
                 NoPatternPolicy::InstallSilence,
-                false,
+                language,
             )
         };
         if result.is_err() {
@@ -2484,7 +2438,7 @@ impl Session {
     pub fn reload_with_clock_cancellable<F>(
         &mut self,
         source: &str,
-        mini: bool,
+        language: Language,
         cancellation: &AtomicBool,
         mut clock: F,
     ) -> Result<u64, RuntimeError>
@@ -2497,7 +2451,7 @@ impl Session {
             let mut next_clock = || first_clock.take().unwrap_or_else(&mut clock);
             session.reload_with_clock_cancellable_guarded(
                 source,
-                mini,
+                language,
                 cancellation,
                 #[cfg(feature = "vst")]
                 false,
@@ -2512,17 +2466,17 @@ impl Session {
     pub(super) fn reload_with_clock_cancellable_guarded(
         &mut self,
         source: &str,
-        mini: bool,
+        language: Language,
         cancellation: &AtomicBool,
         #[cfg(feature = "vst")] hold: bool,
         clock: &mut dyn FnMut() -> f64,
     ) -> Result<u64, RuntimeError> {
         let result = (|| {
-            if mini {
+            if language == Language::Mini {
                 let settings = (!self.core_settings_owned)
                     .then(|| self.js.snapshot_ambient_runtime_settings());
                 let evaluation_started = Instant::now();
-                let parsed = || rustel_mini::mini(source);
+                let parsed = || mini_score(source);
                 let pattern = match settings.as_ref() {
                     Some(settings) => settings.with(parsed),
                     None => self.js.with_runtime_settings(parsed),
@@ -2534,7 +2488,7 @@ impl Session {
                     return Err(RuntimeError::Cancelled);
                 }
                 self.install_evaluated_score_with_clock(
-                    EvaluatedScore::MiniFallback(pattern),
+                    EvaluatedScore::Native(pattern, Language::Mini),
                     source,
                     None,
                     false,
@@ -2551,7 +2505,7 @@ impl Session {
                     source,
                     SCORE_CPU_BUDGET,
                     cancellation,
-                    false,
+                    language,
                     NoPatternPolicy::InstallSilence,
                 );
                 self.record_producer_phase(ProducerPhase::Evaluation, evaluation_started.elapsed());
@@ -2586,40 +2540,13 @@ impl Session {
     }
 }
 
-/// Pull a mini string out of common CLI forms when JS evaluation fails.
-fn extract_mini_fallback(source: &str) -> Option<String> {
-    let trimmed = source.trim().trim_end_matches(';').trim();
-    // s("bd sd") / s('bd sd') / mini("...")
-    for name in ["s", "mini", "m"] {
-        let prefix = format!("{name}(");
-        if let Some(rest) = trimmed.strip_prefix(&prefix)
-            && let Some(inner) = strip_quoted_arg(rest)
-        {
-            return Some(inner);
-        }
-    }
-    // Bare quoted mini: "bd sd"
-    if (trimmed.starts_with('"') && trimmed.ends_with('"') && trimmed.len() >= 2)
-        || (trimmed.starts_with('\'') && trimmed.ends_with('\'') && trimmed.len() >= 2)
-    {
-        return Some(trimmed[1..trimmed.len() - 1].to_string());
-    }
-    // Bare unquoted token sequence: `bd sd` - never JavaScript.
-    if !trimmed.contains('(') && !trimmed.contains('{') && !trimmed.contains('=') {
-        return Some(trimmed.to_string());
-    }
-    None
-}
-
-fn strip_quoted_arg(rest: &str) -> Option<String> {
-    let rest = rest.trim();
-    let quote = rest.chars().next()?;
-    if quote != '"' && quote != '\'' {
-        return None;
-    }
-    let body = rest[1..].strip_suffix(')')?.trim_end();
-    let body = body.strip_suffix(quote)?;
-    Some(body.to_string())
+/// A mini-notation score: each word is a sound, as in `s("bd hh")`.
+fn mini_score(source: &str) -> Result<Pattern, rustel_mini::ParseError> {
+    let pattern = rustel_mini::mini(source)?;
+    let sound = rustel_core::controls::default_control_registry()
+        .get("s")
+        .expect("the registry names the s control");
+    Ok(sound.pattern(&pattern))
 }
 
 #[cfg(test)]
@@ -2657,6 +2584,7 @@ mod tests {
             let (_folder, mut session, library) = local_session(true);
             let check = check_score(
                 "await samples('local:'); s(\"kik\")",
+                Language::Strudel,
                 Some(&library),
                 &mut session,
                 &AtomicBool::new(false),
@@ -2678,6 +2606,7 @@ mod tests {
             let (_folder, mut session, library) = local_session(true);
             let check = check_score(
                 "await samples('local:'); s(\"kick\")",
+                Language::Strudel,
                 Some(&library),
                 &mut session,
                 &AtomicBool::new(false),
@@ -2691,6 +2620,7 @@ mod tests {
             let (_folder, mut session, library) = local_session(false);
             check_score(
                 "await samples('local:'); s(\"kick\")",
+                Language::Strudel,
                 Some(&library),
                 &mut session,
                 &AtomicBool::new(false),
@@ -2710,6 +2640,7 @@ mod tests {
             let (_folder, mut session, _library) = local_session(true);
             let check = check_score(
                 "await samples('local:'); s(\"kik\")",
+                Language::Strudel,
                 None,
                 &mut session,
                 &AtomicBool::new(false),
@@ -2723,6 +2654,7 @@ mod tests {
             let _hold = library.hold_manifest_worker_for_test();
             let check = check_score(
                 "await samples('local:'); samples('https://example.invalid/banks.json'); s(\"kik\")",
+                Language::Strudel,
                 Some(&library),
                 &mut session,
                 &AtomicBool::new(false),
@@ -2736,6 +2668,7 @@ mod tests {
             let (_folder, mut session, library) = local_session(true);
             let check = check_score(
                 "await samples('local:'); throw new Error('score failed');",
+                Language::Strudel,
                 Some(&library),
                 &mut session,
                 &AtomicBool::new(false),
@@ -2771,6 +2704,7 @@ mod tests {
                 });
                 let check = check_score(
                     "await samples('local:'); s(\"kick\")",
+                    Language::Strudel,
                     Some(&library),
                     &mut session,
                     &cancellation,
@@ -2812,7 +2746,7 @@ mod tests {
         session
             .reload_at(
                 "setDefaultJoin('mix'); throw new Error('reject candidate')",
-                false,
+                Language::Strudel,
                 0.25,
             )
             .expect_err("candidate must reject");
@@ -2839,7 +2773,7 @@ mod tests {
         session
             .reload_at(
                 "setDefaultVoicings('lefthand'); throw new Error('reject candidate')",
-                false,
+                Language::Strudel,
                 0.25,
             )
             .expect_err("candidate must reject");
@@ -2879,7 +2813,7 @@ mod tests {
         let generation = session.generation();
 
         let error = session
-            .reload_at("hh sd cp", false, 0.25)
+            .reload_at("hh sd cp", Language::Strudel, 0.25)
             .expect_err("mini-looking leftover must not replace a JS song");
         assert_eq!(error.kind(), "evaluation");
         assert_eq!(session.generation(), generation);
@@ -2904,13 +2838,13 @@ mod tests {
             session.set_query_hap_budget(8).expect("small hap budget");
 
             let error = session
-                .reload_at(EVENT_EXPLOSION, false, 0.0)
+                .reload_at(EVENT_EXPLOSION, Language::Strudel, 0.0)
                 .expect_err("the event-heavy score exceeds the configured hap budget");
             assert!(matches!(&error, RuntimeError::ResourceLimit(_)), "{error}");
             assert_eq!(session.generation(), 0, "the score was not installed");
 
             session
-                .reload_at(r#"s("hh*4")"#, false, 0.0)
+                .reload_at(r#"s("hh*4")"#, Language::Strudel, 0.0)
                 .expect("an ordinary score still installs after the refusal");
             assert_eq!(
                 session.query(Fraction::ZERO, Fraction::ONE).unwrap().len(),
@@ -2924,13 +2858,13 @@ mod tests {
             session.set_query_hap_budget(8).expect("small hap budget");
             let original = r#"s("bd*4")"#;
             session
-                .reload_at(original, false, 0.0)
+                .reload_at(original, Language::Strudel, 0.0)
                 .expect("initial score");
             let generation = session.generation();
             let before = shown_note(&session);
 
             let error = session
-                .reload_at(EVENT_EXPLOSION, false, 0.25)
+                .reload_at(EVENT_EXPLOSION, Language::Strudel, 0.25)
                 .expect_err("event-heavy replacement must not install");
             assert!(matches!(&error, RuntimeError::ResourceLimit(_)), "{error}");
             assert_eq!(session.generation(), generation);
@@ -2944,7 +2878,7 @@ mod tests {
             session.set_query_hap_budget(8).expect("small hap budget");
 
             let error = session
-                .reload_at(r#"s("hh*16")"#, false, 0.0)
+                .reload_at(r#"s("hh*16")"#, Language::Strudel, 0.0)
                 .expect_err("the ninth hap must refuse the candidate");
             assert!(matches!(&error, RuntimeError::ResourceLimit(_)), "{error}");
             assert!(error.to_string().contains("8 haps"), "{error}");
@@ -2954,7 +2888,9 @@ mod tests {
             #[cfg(feature = "vst")]
             {
                 let muted = "$: s(\"bd\")\n_$: s(\"hh*16\").vst(\"fx\")";
-                session.reload_at(muted, false, 0.0).expect("one hap plays");
+                session
+                    .reload_at(muted, Language::Strudel, 0.0)
+                    .expect("one hap plays");
                 let deadline = Instant::now() + Duration::from_secs(1);
                 let shadow = session.shadow_haps(Fraction::ZERO, Fraction::ONE, deadline);
                 assert!(shadow.is_none());
@@ -3180,7 +3116,7 @@ mod tests {
                 SCORE_CPU_BUDGET,
                 &NEVER_CANCELLED,
                 NoPatternPolicy::InstallSilence,
-                true,
+                Language::Strudel,
             )
         };
         let mut session = Session::new().expect("session");
@@ -3226,7 +3162,7 @@ mod tests {
     }
 
     #[test]
-    fn rejected_tempo_effects_are_atomic_and_never_laundered_through_mini() {
+    fn rejected_tempo_effects_are_atomic() {
         let mut session = Session::new().expect("session");
         session
             .evaluate("setcps(1); note('c4')")
@@ -3256,7 +3192,7 @@ mod tests {
             .expect("install invalid-tempo score helper");
         let invalid = session
             .evaluate("s('sd')")
-            .expect_err("invalid score tempo must not become mini fallback");
+            .expect_err("an invalid score tempo is an error");
         assert_eq!(invalid.kind(), "evaluation");
         assert_eq!(session.generation(), generation);
         assert_eq!(session.config().cps, 1.0);
@@ -3271,18 +3207,18 @@ mod tests {
                  };",
             )
             .expect("install ordinary-failure score helper");
-        session
+        let failed = session
             .evaluate("s('sd')")
-            .expect("ordinary JavaScript failure may use the mini fallback");
-        assert_eq!(session.last_evaluate_source(), EvaluateSource::MiniRust);
-        assert_eq!(session.generation(), generation + 1);
+            .expect_err("an ordinary JavaScript failure is an error");
+        assert!(failed.to_string().contains("ordinary score failure"));
+        assert_eq!(session.generation(), generation);
         assert_eq!(
             session.config().cps,
             1.0,
-            "a failed JavaScript candidate leaked tempo into mini fallback"
+            "a failed JavaScript candidate leaked tempo"
         );
         assert_eq!(session.scheduler.cps(), 1.0);
-        assert_eq!(active_values(&session), ["sd"]);
+        assert_eq!(active_values(&session), values);
     }
 
     #[test]
@@ -3674,7 +3610,7 @@ endin`";
     }
 
     #[test]
-    fn rejected_effects_do_not_leak_into_a_later_score_or_mini_fallback() {
+    fn rejected_effects_do_not_leak_into_a_later_score() {
         let mut session = Session::new().expect("session");
         session.samples = Some(Arc::new(crate::samples::SampleLibrary::empty()));
         session.evaluate("note('c4')").expect("last-good score");
@@ -3690,11 +3626,10 @@ endin`";
             )
             .expect("install failing compatibility helper");
 
-        session
+        let failed = session
             .evaluate("s('sd')")
-            .expect("ordinary JavaScript failure may use Mini fallback");
-        assert_eq!(session.last_evaluate_source(), EvaluateSource::MiniRust);
-        assert_eq!(active_values(&session), ["sd"]);
+            .expect_err("an ordinary JavaScript failure is an error");
+        assert!(failed.to_string().contains("ordinary score failure"));
         let library = session.samples.as_ref().expect("test sample library");
         assert!(!library.knows("fallbackLeak"));
         assert_eq!(session.preload_requested, 0);
@@ -3734,7 +3669,7 @@ endin`";
                    try { effectPreload('probeLeak'); } catch (_) {} \
                    return value; \
                  })",
-                    false,
+                    Language::Strudel,
                     0.25,
                 )
                 .expect_err("query-time effect must refuse replacement");
@@ -3779,7 +3714,7 @@ endin`";
                    Promise.resolve().then(() => { globalThis.probeJobRan = 1; }); \
                    return value; \
                  })",
-                false,
+                Language::Strudel,
                 0.25,
             )
             .expect_err("pending query work must not hide a host-effect refusal");
@@ -3795,7 +3730,7 @@ endin`";
         assert!(!session.js.jobs_pending(), "rejected probe kept its job");
 
         session
-            .reload_at("note('e4')", false, 0.5)
+            .reload_at("note('e4')", Language::Strudel, 0.5)
             .expect("recovery after pending-job probe refusal");
         assert_eq!(active_values(&session), ["note:e4"]);
     }
@@ -3827,7 +3762,7 @@ endin`";
                    while (true) {} \
                    return value; \
                  })",
-                false,
+                Language::Strudel,
                 0.25,
             )
             .expect_err("a JavaScript deadline must not hide a host-effect refusal");
@@ -3840,7 +3775,7 @@ endin`";
         assert!(!session.js.jobs_pending());
 
         session
-            .reload_at("note('f4')", false, 0.5)
+            .reload_at("note('f4')", Language::Strudel, 0.5)
             .expect("recovery after combined policy/deadline refusal");
         assert_eq!(active_values(&session), ["note:f4"]);
     }
@@ -3867,7 +3802,7 @@ endin`";
         let deferred = session
             .evaluate_live_score_cancellable(
                 "globalThis.deferredScoreRan = 1; note('d4')",
-                false,
+                Language::Strudel,
                 Duration::from_millis(1),
                 &cancellation,
                 || {
@@ -3905,7 +3840,7 @@ endin`";
         let error = session
             .evaluate_live_score_cancellable(
                 "setcps(2); s('sd')",
-                false,
+                Language::Strudel,
                 Duration::from_millis(10),
                 &cancellation,
                 || {
@@ -3950,7 +3885,7 @@ endin`";
         let applied = session
             .evaluate_live_score_cancellable(
                 "setcps(2); s('sd')",
-                false,
+                Language::Strudel,
                 Duration::from_millis(10),
                 &cancellation,
                 || clocks.next().expect("exactly two live score clock samples"),
@@ -3993,7 +3928,7 @@ endin`";
         let applied = session
             .evaluate_live_score_cancellable(
                 "note('e4')",
-                false,
+                Language::Strudel,
                 Duration::from_millis(10),
                 &cancellation,
                 || faulty_clocks.next().expect("two faulty-clock samples"),
@@ -4046,7 +3981,7 @@ endin`";
         };
         let started = Instant::now();
         let error = session
-            .evaluate_cancellable("s('sd')", cancellation.as_ref())
+            .evaluate_cancellable("s('sd')", Language::Strudel, cancellation.as_ref())
             .expect_err("caller cancellation must interrupt score construction");
         request.join().expect("cancellation requester");
         assert!(matches!(error, RuntimeError::Cancelled));
@@ -4078,7 +4013,7 @@ endin`";
             .evaluate_prebake("globalThis.blockCancelledS = false;")
             .expect("enable correction");
         session
-            .evaluate_cancellable("s('hh')", cancellation.as_ref())
+            .evaluate_cancellable("s('hh')", Language::Strudel, cancellation.as_ref())
             .expect("same-heap recovery after cancellation");
         assert_eq!(active_values(&session), ["s:hh"]);
         let library = session.samples.as_ref().expect("test sample library");
@@ -4134,7 +4069,7 @@ endin`";
         let applied = session
             .evaluate_live_score_cancellable(
                 "e4",
-                true,
+                Language::Mini,
                 Duration::from_millis(1),
                 &cancellation,
                 || {
@@ -4155,13 +4090,13 @@ endin`";
             "an explicit live Mini replacement reset the active tempo"
         );
         assert_eq!(session.scheduler.cps(), 1.0);
-        assert_eq!(active_values(&session), ["e4"]);
+        assert_eq!(active_values(&session), ["s:e4"]);
         // A refused install clock makes no commit, and leaves no plan lead
         // of its seam to a later commit.
         session
             .evaluate_live_score_cancellable(
                 "g4",
-                true,
+                Language::Mini,
                 Duration::from_millis(1),
                 &cancellation,
                 || f64::NAN,
@@ -4261,10 +4196,10 @@ endin`";
 
         session.transport().start();
         session
-            .reload_at("fromPrebake()", false, 1.0)
+            .reload_at("fromPrebake()", Language::Strudel, 1.0)
             .expect("score reload using setup helper");
         session
-            .reload_at("fromPrebake().fast(2)", false, 2.0)
+            .reload_at("fromPrebake().fast(2)", Language::Strudel, 2.0)
             .expect("second score reload");
         assert_eq!(
             session.js.get_number("loadCount"),
@@ -4367,7 +4302,7 @@ endin`";
             "failed setup replaced the active wrapper or its callback"
         );
         session
-            .reload_at("note('e4').afterFailure()", false, 1.0)
+            .reload_at("note('e4').afterFailure()", Language::Strudel, 1.0)
             .expect("partial prototype side effect");
     }
 
@@ -4468,19 +4403,28 @@ endin`";
         assert_eq!(onsets(&session), [0.0], "a start");
 
         run_clock(&mut session, 0.0, 37.3);
-        session.reload_at(ONESHOT, false, 37.3).expect("edit");
+        session
+            .reload_at(ONESHOT, Language::Strudel, 37.3)
+            .expect("edit");
         assert_eq!(onsets(&session), [40.0], "an edit");
 
         #[cfg(feature = "device-audio")]
         {
             session.start_next_from_zero();
             session
-                .reload_with_clock_cancellable(ONESHOT, false, &AtomicBool::new(false), || 37.3)
+                .reload_with_clock_cancellable(
+                    ONESHOT,
+                    Language::Strudel,
+                    &AtomicBool::new(false),
+                    || 37.3,
+                )
                 .expect("rewind");
             assert_eq!(onsets(&session), [0.0], "a rewind");
         }
 
-        session.restart_at(ONESHOT, false, 37.3).expect("restart");
+        session
+            .restart_at(ONESHOT, Language::Strudel, 37.3)
+            .expect("restart");
         assert_eq!(onsets(&session), [0.0], "a restart");
 
         run_clock(&mut session, 37.3, 50.0);
@@ -4512,12 +4456,20 @@ endin`";
             #[cfg(feature = "vst")]
             session.set_plugin_lead_for_test(lead);
             session
-                .reload_at("setcps(1); $: s('riser').oneshot()", false, 37.3)
+                .reload_at(
+                    "setcps(1); $: s('riser').oneshot()",
+                    Language::Strudel,
+                    37.3,
+                )
                 .expect("edit");
             assert_eq!(onsets(&session), [38.0], "an edit, a lead of {lead}");
             run_clock(&mut session, 37.3, 37.5);
             session
-                .reload_at("setcps(1); $: s('riser').oneshot()", false, 37.5)
+                .reload_at(
+                    "setcps(1); $: s('riser').oneshot()",
+                    Language::Strudel,
+                    37.5,
+                )
                 .expect("second edit");
             assert_eq!(onsets(&session), [38.0], "a second edit, a lead of {lead}");
         }
@@ -4538,7 +4490,11 @@ endin`";
         session.set_plugin_lead_for_test(0.8);
         session.set_next_takeover_time(38.0);
         session
-            .reload_at("setcps(1); $: s('riser').oneshot()", false, 37.0)
+            .reload_at(
+                "setcps(1); $: s('riser').oneshot()",
+                Language::Strudel,
+                37.0,
+            )
             .expect("launch");
         assert_eq!(onsets(&session), [38.0], "a launch");
     }
@@ -4552,10 +4508,18 @@ endin`";
         session.evaluate(ONESHOT).expect("start");
         run_clock(&mut session, 0.0, 37.3);
         session
-            .restart_at("throw new Error('reject candidate')", false, 37.3)
+            .restart_at(
+                "throw new Error('reject candidate')",
+                Language::Strudel,
+                37.3,
+            )
             .expect_err("candidate must reject");
         session
-            .reload_at("setcps(1); $: s('riser').oneshot()", false, 37.3)
+            .reload_at(
+                "setcps(1); $: s('riser').oneshot()",
+                Language::Strudel,
+                37.3,
+            )
             .expect("edit");
         assert_eq!(
             onsets(&session),
@@ -4570,13 +4534,15 @@ endin`";
         let mut session = Session::new().expect("session");
         session.evaluate(ONESHOT).expect("start");
         run_clock(&mut session, 0.0, 37.3);
-        session.reload_at(ONESHOT, false, 37.3).expect("edit");
+        session
+            .reload_at(ONESHOT, Language::Strudel, 37.3)
+            .expect("edit");
         session
             .mark_audible_generation(session.generation())
             .expect("rollback target");
         run_clock(&mut session, 37.3, 41.5);
         session
-            .reload_at("setcps(1); $: s('hh')", false, 41.5)
+            .reload_at("setcps(1); $: s('hh')", Language::Strudel, 41.5)
             .expect("next edit");
 
         let rollback = session.rollback_to_previous_source(41.5).expect("rollback");
@@ -4594,10 +4560,10 @@ endin`";
     fn a_recovery_seed_with_an_orchestra_reaches_a_store_never_made() {
         let seed_snapshot = crate::CsoundSnapshot::of_source("instr seeded\nendin");
         // A plain score, a mini text, and a score with no pattern.
-        for (source, mini) in [
-            ("$: s(\"bd sd\")", false),
-            ("bd sd", true),
-            ("// muted", false),
+        for (source, language) in [
+            ("$: s(\"bd sd\")", Language::Strudel),
+            ("bd sd", Language::Mini),
+            ("// muted", Language::Strudel),
         ] {
             let mut session = Session::new().expect("session");
             assert!(!session.csound_made());
@@ -4606,7 +4572,7 @@ endin`";
             session
                 .evaluate_live_score_cancellable_seeded(
                     source,
-                    mini,
+                    language,
                     Duration::from_millis(1),
                     &cancelled,
                     || 0.0,
@@ -4616,7 +4582,7 @@ endin`";
             assert_eq!(
                 session.csound_snapshot(),
                 seed_snapshot,
-                "the orchestra of the seed was dropped for {source:?} (mini {mini})"
+                "the orchestra of the seed was dropped for {source:?} ({language:?})"
             );
         }
     }

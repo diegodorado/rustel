@@ -1967,6 +1967,7 @@ impl SampleLibrary {
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
+    use crate::Language;
     #[cfg(test)]
     pub(in crate::samples) mod manifest_congestion_tests {
         //! A busy manifest loader keeps a job waiting in line rather than turning it
@@ -2039,7 +2040,7 @@ pub(super) mod tests {
             );
             assert_eq!(library.manifests_pending(), 3);
             let source = format!("samples('{SPEC}')\n$: s(\"bd\")");
-            let diagnostics = crate::lint::lint(&source, false, Some(&library));
+            let diagnostics = crate::lint::lint(&source, Language::Strudel, Some(&library));
             assert!(diagnostics.is_empty(), "{diagnostics:?}");
             let last = jobs.try_iter().last().expect("jobs in line");
             assert_eq!(describe(&last), quoted(SPEC));
@@ -2364,7 +2365,7 @@ pub(super) mod tests {
             access.permit_source(&origin).expect("origin");
             let library = SampleLibrary::empty();
             let score = format!("samples('{spec}')\n$: s(\"retried\")");
-            let refusal = || crate::lint::rejection(&score, false, Some(&library));
+            let refusal = || crate::lint::rejection(&score, Language::Strudel, Some(&library));
             let ask = || {
                 library
                     .look_up_samples_source(&spec, &access)

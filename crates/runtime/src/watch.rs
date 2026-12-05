@@ -12,7 +12,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::Session;
+use crate::{Language, Session};
 
 /// A watched score is source code, not an unbounded allocation input.
 pub const MAX_WATCH_SOURCE_BYTES: u64 = 4 * 1024 * 1024;
@@ -25,12 +25,6 @@ pub const MAX_WATCH_SOURCE_BYTES: u64 = 4 * 1024 * 1024;
 /// the next turn's budget; a refusal past this count is final like any other.
 const LIVE_CAPACITY_REFUSAL_RETRIES: u8 = 1;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum WatchLanguage {
-    JavaScript,
-    Mini,
-}
-
 /// What a stable file identity is allowed to replace.
 ///
 /// Language and target are deliberately separate: a prebake is JavaScript,
@@ -38,7 +32,7 @@ pub enum WatchLanguage {
 /// generation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WatchTarget {
-    Score(WatchLanguage),
+    Score(Language),
     Prebake,
 }
 
@@ -113,7 +107,7 @@ pub struct FileWatch {
 }
 
 impl FileWatch {
-    pub fn new(path: impl Into<PathBuf>, language: WatchLanguage, debounce: Duration) -> Self {
+    pub fn new(path: impl Into<PathBuf>, language: Language, debounce: Duration) -> Self {
         let path = path.into();
         let baseline = read_snapshot(&path);
         Self::with_baseline(path, WatchTarget::Score(language), baseline, debounce)
@@ -318,7 +312,7 @@ impl FileWatch {
                 let transport = session.transport();
                 match session.evaluate_live_score_cancellable(
                     source,
-                    language == WatchLanguage::Mini,
+                    language,
                     continuation_reserve,
                     transport.stopped_flag(),
                     &mut *schedule_now,
@@ -358,11 +352,9 @@ impl FileWatch {
                     // exist is refused like a syntax error, so the last good
                     // score keeps playing instead of a silent one taking over.
                     let library = session.sample_library().cloned();
-                    if let Some(reason) = crate::lint::rejection(
-                        source,
-                        language == WatchLanguage::Mini,
-                        library.as_deref(),
-                    ) {
+                    if let Some(reason) =
+                        crate::lint::rejection(source, language, library.as_deref())
+                    {
                         return ApplyAttempt::Failed(crate::RuntimeError::Message(format!(
                             "refused before playing - {reason}"
                         )));
@@ -370,7 +362,7 @@ impl FileWatch {
                     let transport = session.transport();
                     match session.reload_at_cancellable(
                         source,
-                        language == WatchLanguage::Mini,
+                        language,
                         schedule_now,
                         transport.stopped_flag(),
                     ) {
@@ -617,7 +609,7 @@ mod changed_source_tests {
         let directory = tempfile::tempdir().expect("tempdir");
         let path = directory.path().join("score.strudel.txt");
         std::fs::write(&path, "s(\"bd\")").expect("write baseline");
-        let mut watch = watch_over(&path, WatchTarget::Score(WatchLanguage::Mini), "s(\"bd\")");
+        let mut watch = watch_over(&path, WatchTarget::Score(Language::Mini), "s(\"bd\")");
 
         let broken = r#"s("bd hh:0"   <- unclosed"#;
         std::fs::write(&path, broken).expect("save");

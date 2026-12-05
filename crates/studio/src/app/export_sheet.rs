@@ -182,7 +182,7 @@ impl App {
         // not the bounce's.
         let score = ExportScore {
             source,
-            mini: self.options.mini,
+            language: scene.language(),
             prebakes: super::super::prebake::PrebakeScope::ALL
                 .map(|scope| self.stored_prebake(scope).to_owned()),
             csound: self

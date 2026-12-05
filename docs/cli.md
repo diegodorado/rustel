@@ -10,6 +10,9 @@ rustel play song.strudel
 rustel play song.strudel --watch
 ```
 
+A `.mondo` file is read as Mondo, a `.tidal` file as Tidal and a `.mini` file
+as mini-notation; any other score is Strudel.
+
 Press Ctrl+C to stop. With `--watch`, each saved change updates playback.
 If evaluation or the first scheduling window fails, the last valid score
 continues.
